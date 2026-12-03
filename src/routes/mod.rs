@@ -4,6 +4,7 @@ pub mod account;
 pub mod admin;
 pub mod auth;
 pub mod billing;
+pub mod casino;
 pub mod corrections;
 pub mod courses;
 pub mod cursor;
@@ -157,6 +158,20 @@ pub fn router(state: AppState) -> Router {
     let authenticated = Router::new()
         .route("/v1/me", get(me::me).options(preflight))
         .route("/v1/game/me", get(game::me).options(preflight))
+        .route(
+            "/v1/casino/roulette",
+            post(casino::roulette).options(preflight),
+        )
+        .route(
+            "/v1/casino/blackjack",
+            get(casino::blackjack_table)
+                .post(casino::blackjack_deal)
+                .options(preflight),
+        )
+        .route(
+            "/v1/casino/blackjack/{id}",
+            post(casino::blackjack_action).options(preflight),
+        )
         .route(
             "/v1/game/admin/stats",
             get(game::admin_stats).options(preflight),
