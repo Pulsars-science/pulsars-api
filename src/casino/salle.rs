@@ -57,11 +57,15 @@ pub enum Sitter {
     Person {
         user_id: i64,
         pseudo: String,
+        /// Their profile picture, if they have one.
+        avatar_url: Option<String>,
         seen: Instant,
         leaving: bool,
     },
     Bot {
         name: &'static str,
+        /// Drawn at random when the bot sits: its pixel avatar.
+        avatar_seed: u32,
         bet_at: Option<Instant>,
         act_at: Option<Instant>,
     },
@@ -223,6 +227,7 @@ impl Salle {
         level: &'static Table,
         user_id: i64,
         pseudo: &str,
+        avatar_url: Option<String>,
     ) -> Uuid {
         if let Some((id, _)) = self.seat_of(user_id).await {
             return id;
@@ -243,7 +248,7 @@ impl Salle {
             None => self.open(db, level),
         };
         let mut st = ctl.state.lock().await;
-        st.seat_person(user_id, pseudo);
+        st.seat_person(user_id, pseudo, avatar_url);
         if st.phase == Phase::Betting {
             st.bots_to_bet(Instant::now());
         }
@@ -346,7 +351,7 @@ impl TableState {
         tx.send_replace(self.version);
     }
 
-    fn seat_person(&mut self, user_id: i64, pseudo: &str) {
+    fn seat_person(&mut self, user_id: i64, pseudo: &str, avatar_url: Option<String>) {
         if self.person_seat(user_id).is_some() {
             return;
         }
@@ -354,6 +359,7 @@ impl TableState {
             sitter: Sitter::Person {
                 user_id,
                 pseudo: pseudo.to_owned(),
+                avatar_url,
                 seen: Instant::now(),
                 leaving: false,
             },
@@ -427,6 +433,7 @@ impl TableState {
             self.seats[i] = Some(Seat {
                 sitter: Sitter::Bot {
                     name,
+                    avatar_seed: random_below(u32::MAX).unwrap_or(0),
                     bet_at: None,
                     act_at: None,
                 },
@@ -890,17 +897,17 @@ mod tests {
     #[test]
     fn bots_fill_up_to_three_and_give_way_to_people() {
         let mut t = table();
-        t.seat_person(1, "ada");
+        t.seat_person(1, "ada", None);
         t.fill_with_bots();
         assert_eq!(t.people(), 1);
         assert_eq!(t.seats.iter().flatten().count(), 3);
-        t.seat_person(2, "emmy");
-        t.seat_person(3, "alan");
+        t.seat_person(2, "emmy", None);
+        t.seat_person(3, "alan", None);
         t.fill_with_bots();
         assert_eq!(t.people(), 3);
         assert_eq!(t.seats.iter().flatten().count(), 3);
         for u in 4..=5 {
-            t.seat_person(u, "x");
+            t.seat_person(u, "x", None);
         }
         assert_eq!(t.people(), 5);
     }
@@ -908,7 +915,7 @@ mod tests {
     #[test]
     fn a_round_settles_against_the_dealer() {
         let mut t = table();
-        t.seat_person(1, "ada");
+        t.seat_person(1, "ada", None);
         if let Some(s) = t.seats[0].as_mut() {
             s.play = Some(Play {
                 bet: 10,

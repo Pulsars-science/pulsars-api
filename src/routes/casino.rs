@@ -259,8 +259,15 @@ pub async fn blackjack_join(
     let level = blackjack::table(&body.table)
         .ok_or_else(|| field("table", "unknown", "There is no table with this name."))?;
     SALLE.recover(&state.db).await?;
-    let pseudo = claims.name.clone().unwrap_or_else(|| format!("#{user_id}"));
-    let id = SALLE.join(&state.db, level, user_id, &pseudo).await;
+    let member = members::find_by_id_brief(&state.db, user_id).await?;
+    let pseudo = member
+        .as_ref()
+        .map(|m| m.0.clone())
+        .or_else(|| claims.name.clone())
+        .unwrap_or_else(|| format!("#{user_id}"));
+    let avatar =
+        super::game::avatar_url(member.and_then(|m| m.1), &state.config.public_storage_url);
+    let id = SALLE.join(&state.db, level, user_id, &pseudo, avatar).await;
     Ok(ok(MySeat {
         table_id: id.to_string(),
         table: level.slug,
@@ -273,6 +280,10 @@ struct SeatView {
     /// `person` or `bot`.
     kind: &'static str,
     name: String,
+    /// A person's profile picture, if they have one.
+    avatar_url: Option<String>,
+    /// A bot's pixel avatar, drawn at random when it sat down.
+    avatar_seed: Option<u32>,
     me: bool,
     bet: Option<i64>,
     cards: Vec<CardView>,
@@ -322,9 +333,13 @@ fn table_view(st: &TableState, user_id: i64, balance: i64) -> TableView {
     let seats = (0..SEATS)
         .map(|i| {
             st.seats[i].as_ref().map(|seat| {
-                let (kind, name) = match &seat.sitter {
-                    Sitter::Person { pseudo, .. } => ("person", pseudo.clone()),
-                    Sitter::Bot { name, .. } => ("bot", (*name).to_owned()),
+                let (kind, name, avatar_url, avatar_seed) = match &seat.sitter {
+                    Sitter::Person {
+                        pseudo, avatar_url, ..
+                    } => ("person", pseudo.clone(), avatar_url.clone(), None),
+                    Sitter::Bot {
+                        name, avatar_seed, ..
+                    } => ("bot", (*name).to_owned(), None, Some(*avatar_seed)),
                 };
                 let play = seat.play.clone().unwrap_or_default();
                 let (total, soft) = blackjack::total(&play.cards);
@@ -332,6 +347,8 @@ fn table_view(st: &TableState, user_id: i64, balance: i64) -> TableView {
                     index: i,
                     kind,
                     name,
+                    avatar_url,
+                    avatar_seed,
                     me: mine == Some(i),
                     bet: seat.play.as_ref().map(|p| p.bet),
                     cards: cards(&play.cards),
