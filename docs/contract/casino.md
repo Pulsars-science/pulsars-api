@@ -37,8 +37,9 @@ for a person, or opens one. Under 3 people, bots fill seats: basic strategy,
 pretend money, never in the ledger; a bot gives its seat to a person. A table
 with nobody at it closes after 60 s.
 
-A round: bets (15 s, shorter once everyone has bet), the deal (shoe shuffled
-for each round), each seat in turn (20 s for a person, who stands when it runs
+A round: bets (15 s, shorter once everyone has bet), the deal (shoe
+shuffled for each round; dealt as soon as someone has the table open, even
+when only bots have bet, but bots never play for nobody), each seat in turn (20 s for a person, who stands when it runs
 out), the dealer (draws to 16, stands on every 17), payouts, 6 s of results.
 Hit, stand, or double on the first two cards. No split, no insurance. A
 natural pays 3 to 2 (rounded down), a win 1 to 1, a tie gives the stake back.
@@ -75,7 +76,7 @@ Game token required (`Authorization: Bearer`), for an account: a guest gets
 - `GET /v1/casino/blackjack` → `{tables: [{slug, min_bet, max_bet, decks, open_tables, people}], seat: {table_id, table} | null, balance}`.
 - `POST /v1/casino/blackjack/join` `{"table": "classique"}` → `{table_id, table}`.
 - `GET /v1/casino/blackjack/tables/{id}?since=<version>` → the table; with
-  `since`, waits up to 20 s for a newer version (long polling). 404 once the
+  `since`, waits up to 8 s for a newer version (long polling). 404 once the
   table is closed or the player no longer sits at it.
 - `POST /v1/casino/blackjack/tables/{id}/bet` `{"bet": 20}` → the table; 422
   `bet` (`not_open`, `below_minimum`, `above_maximum`), 409 `insufficient_brains`.

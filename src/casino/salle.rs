@@ -40,6 +40,8 @@ pub const WITH_BOTS_UNDER: usize = 3;
 pub const BETTING: Duration = Duration::from_secs(15);
 pub const TURN: Duration = Duration::from_secs(20);
 pub const RESULTS: Duration = Duration::from_secs(6);
+/// A person who read the table within this time has it open.
+pub const WATCHING: Duration = Duration::from_secs(15);
 /// A person who has not looked at the table for this long leaves it.
 pub const AWAY: Duration = Duration::from_secs(45);
 /// A table with nobody at it closes after this long.
@@ -338,6 +340,14 @@ impl TableState {
             .flatten()
             .filter(|s| matches!(s.sitter, Sitter::Person { .. }))
             .count()
+    }
+
+    /// Whether a person has the table open: they read it a moment ago
+    /// (a reader comes back at least every `LONG_POLL`, 8 s).
+    pub fn watched(&self, now: Instant) -> bool {
+        self.seats.iter().flatten().any(|s| {
+            matches!(s.sitter, Sitter::Person { seen, leaving: false, .. } if now.duration_since(seen) < WATCHING)
+        })
     }
 
     pub fn person_seat(&self, user_id: i64) -> Option<usize> {
@@ -790,11 +800,14 @@ async fn drive(ctl: Arc<TableCtl>, db: PgPool) {
                 let all_people_bet =
                     people_bet > 0 && people_bet == st.people() && !st.bots_pending(now);
                 if now >= st.until || all_people_bet {
-                    if people_bet > 0 {
-                        // Bots that have not bet yet sit this round out.
+                    // Someone watching the table (its page open), and bets
+                    // on it, even only the bots': deal. Bots that have not
+                    // bet yet sit this round out.
+                    let bets = st.seats.iter().flatten().any(|s| s.play.is_some());
+                    if bets && st.watched(now) {
                         st.deal(now);
                     } else {
-                        // Nobody to play for: bots do not play alone.
+                        // Nobody watching: bots do not play for nobody.
                         st.start_betting(now);
                     }
                     st.changed(&ctl.version);

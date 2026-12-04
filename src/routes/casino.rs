@@ -185,8 +185,9 @@ pub async fn roulette(
 
 // --- Blackjack, several players ----------------------------------------------
 
-/// How long a reader waits for the table to change before an answer.
-const LONG_POLL: Duration = Duration::from_secs(20);
+/// How long a reader waits for the table to change before an answer:
+/// under the API's request timeout (`REQUEST_TIMEOUT_SECS`, 10 s).
+const LONG_POLL: Duration = Duration::from_secs(8);
 
 #[derive(Debug, Serialize)]
 struct LevelView {
@@ -437,7 +438,7 @@ fn present(st: &mut TableState, user_id: i64) -> Option<usize> {
 }
 
 /// `GET /v1/casino/blackjack/tables/{id}?since=<version>`: the table. With
-/// `since`, waits (up to 20 s) until the table changes past that version.
+/// `since`, waits (up to 8 s) until the table changes past that version.
 pub async fn blackjack_view(
     State(state): State<AppState>,
     AuthUser(claims): AuthUser,
