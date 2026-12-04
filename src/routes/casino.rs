@@ -211,6 +211,8 @@ struct Side {
 #[derive(Debug, Serialize)]
 struct HandView {
     id: String,
+    /// The table it is played at (`blackjack::TABLES`).
+    table: String,
     bet: i64,
     /// The bet, twice it once doubled.
     stake: i64,
@@ -225,7 +227,7 @@ struct HandView {
     actions: Vec<Action>,
 }
 
-fn view(id: Uuid, bet: i64, hand: &Hand) -> HandView {
+fn view(id: Uuid, table: &str, bet: i64, hand: &Hand) -> HandView {
     let ended = hand.outcome.is_some();
     let (player_total, player_soft) = blackjack::total(&hand.player);
     let shown: &[blackjack::Card] = if ended {
@@ -236,6 +238,7 @@ fn view(id: Uuid, bet: i64, hand: &Hand) -> HandView {
     let (dealer_total, dealer_soft) = blackjack::total(shown);
     HandView {
         id: id.to_string(),
+        table: table.to_owned(),
         bet,
         stake: hand.stake(bet),
         doubled: hand.doubled,
@@ -259,8 +262,16 @@ fn view(id: Uuid, bet: i64, hand: &Hand) -> HandView {
 }
 
 #[derive(Debug, Serialize)]
-struct Table {
+struct Seat {
     /// The hand in play, `null` when none.
+    hand: Option<HandView>,
+    balance: i64,
+}
+
+/// `GET /v1/casino/blackjack` adds the tables to choose from.
+#[derive(Debug, Serialize)]
+struct Lobby {
+    tables: &'static [blackjack::Table],
     hand: Option<HandView>,
     balance: i64,
 }
@@ -268,6 +279,7 @@ struct Table {
 #[derive(sqlx::FromRow)]
 struct HandRow {
     id: Uuid,
+    table_slug: String,
     bet: i32,
     state: sqlx::types::Json<Hand>,
 }
@@ -278,10 +290,10 @@ async fn in_play(
     lock: bool,
 ) -> Result<Option<HandRow>, sqlx::Error> {
     let sql = if lock {
-        "SELECT id, bet, state FROM game.casino_blackjack
+        "SELECT id, table_slug, bet, state FROM game.casino_blackjack
           WHERE user_id = $1 AND ended_at IS NULL FOR UPDATE"
     } else {
-        "SELECT id, bet, state FROM game.casino_blackjack
+        "SELECT id, table_slug, bet, state FROM game.casino_blackjack
           WHERE user_id = $1 AND ended_at IS NULL"
     };
     sqlx::query_as(sql).bind(user_id).fetch_optional(conn).await
@@ -332,7 +344,8 @@ async fn save(
     Ok(())
 }
 
-/// `GET /v1/casino/blackjack`: the hand in play, if any, and the balance.
+/// `GET /v1/casino/blackjack`: the tables, the hand in play if any, and
+/// the balance.
 pub async fn blackjack_table(
     State(state): State<AppState>,
     AuthUser(claims): AuthUser,
@@ -342,8 +355,9 @@ pub async fn blackjack_table(
     let mut conn = state.db.acquire().await?;
     let row = in_play(&mut conn, user_id, false).await?;
     let balance = i64::from(members::brains(&state.db, user_id).await?);
-    Ok(ok(Table {
-        hand: row.map(|r| view(r.id, i64::from(r.bet), &r.state.0)),
+    Ok(ok(Lobby {
+        tables: &blackjack::TABLES,
+        hand: row.map(|r| view(r.id, &r.table_slug, i64::from(r.bet), &r.state.0)),
         balance,
     }))
 }
@@ -351,10 +365,13 @@ pub async fn blackjack_table(
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DealBody {
+    /// The table's slug (`blackjack::TABLES`).
+    pub table: String,
     pub bet: i64,
 }
 
-/// `POST /v1/casino/blackjack`: a new hand, for `bet` brains.
+/// `POST /v1/casino/blackjack`: a new hand at `table`, for `bet` brains,
+/// within the table's limits.
 pub async fn blackjack_deal(
     State(state): State<AppState>,
     AuthUser(claims): AuthUser,
@@ -363,14 +380,27 @@ pub async fn blackjack_deal(
 ) -> Result<Response, ApiError> {
     let path = uri.path();
     let user_id = player(&claims, path)?;
-    if body.bet < 1 {
-        return Err(field("bet", "too_small", "A bet is at least 1 brain."));
+    let table = blackjack::table(&body.table)
+        .ok_or_else(|| field("table", "unknown", "There is no table with this name."))?;
+    if body.bet < table.min_bet {
+        return Err(field(
+            "bet",
+            "below_minimum",
+            &format!("The minimum bet at this table is {}.", table.min_bet),
+        ));
+    }
+    if table.max_bet.is_some_and(|max| body.bet > max) {
+        return Err(field(
+            "bet",
+            "above_maximum",
+            "This bet is over the table's maximum.",
+        ));
     }
     // A double makes it twice the bet, and a natural pays 2.5 times that.
     if body.bet > MAX_STAKE / 2 {
         return Err(field("bet", "too_large", "This bet is too large."));
     }
-    let shoe = blackjack::shoe().ok_or_else(random_failed)?;
+    let shoe = blackjack::shoe(table.decks).ok_or_else(random_failed)?;
     let hand = Hand::deal(shoe).ok_or_else(random_failed)?;
     let bet =
         i32::try_from(body.bet).map_err(|_| field("bet", "too_large", "This bet is too large."))?;
@@ -390,10 +420,12 @@ pub async fn blackjack_deal(
     }
     let id = Uuid::now_v7();
     sqlx::query(
-        "INSERT INTO game.casino_blackjack (id, user_id, bet, state) VALUES ($1, $2, $3, $4)",
+        "INSERT INTO game.casino_blackjack (id, user_id, table_slug, bet, state)
+         VALUES ($1, $2, $3, $4, $5)",
     )
     .bind(id)
     .bind(user_id)
+    .bind(table.slug)
     .bind(bet)
     .bind(sqlx::types::Json(&hand))
     .execute(&mut *tx)
@@ -411,8 +443,8 @@ pub async fn blackjack_deal(
     tx.commit().await?;
 
     let balance = balance - body.bet + hand.outcome.map_or(0, |_| hand.payout(body.bet));
-    Ok(ok(Table {
-        hand: Some(view(id, body.bet, &hand)),
+    Ok(ok(Seat {
+        hand: Some(view(id, table.slug, body.bet, &hand)),
         balance,
     }))
 }
@@ -448,6 +480,7 @@ pub async fn blackjack_action(
         .filter(|r| r.id == id)
         .ok_or_else(not_found)?;
     let bet = i64::from(row.bet);
+    let table_slug = row.table_slug;
     let mut hand = row.state.0;
 
     if body.action == Action::Double {
@@ -482,8 +515,8 @@ pub async fn blackjack_action(
     tx.commit().await?;
 
     balance += hand.outcome.map_or(0, |_| hand.payout(bet));
-    Ok(ok(Table {
-        hand: Some(view(id, bet, &hand)),
+    Ok(ok(Seat {
+        hand: Some(view(id, &table_slug, bet, &hand)),
         balance,
     }))
 }

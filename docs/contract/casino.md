@@ -1,8 +1,8 @@
 # The casino
 
 Decided with the product owner on 2026-12-04. Roulette and blackjack, played
-with brains (`brains.md`), in the games front end (`/jeux/casino`). No bet
-limit: a player may stake their whole balance.
+with brains (`brains.md`), in the games front end (`/jeux/casino`). Roulette has
+no bet limit; each blackjack table has its own.
 
 ## 1. Rules
 
@@ -21,12 +21,22 @@ spin carries 1 to 40 bets, each at least 1 brain:
 | `dozen` | 1–3 | 1–12, 13–24, 25–36 | 2 to 1 |
 | `column` | 1–3 | n mod 3 = 1, 2, 0 (not 0) | 2 to 1 |
 
-**Blackjack** (`/v1/casino/blackjack`): six decks shuffled for each hand.
+**Blackjack** (`/v1/casino/blackjack`): three tables (`TABLES` in
+`src/casino/blackjack.rs`), same rules, different limits and shoes:
+
+| `table` | Bet | Shoe |
+|---|---|---|
+| `decouverte` | 1 to 25 | 2 decks |
+| `classique` | 10 to 500 | 6 decks |
+| `salon-prive` | 100 and up, no ceiling | 8 decks |
+
+The shoe is shuffled for each hand.
 Hit, stand, or double on the first two cards (stake doubled, one card, then
 the dealer plays). No split, no insurance. The dealer draws to 16 and stands
 on every 17. A natural pays 3 to 2 (rounded down), a win 1 to 1, a tie gives
 the stake back. A natural on either side settles the hand at once. One hand
-in play per member (`game.casino_blackjack`); it is resumed after a reload.
+in play per member, whatever the table (`game.casino_blackjack`,
+`table_slug`); it is resumed after a reload.
 
 ## 2. Brains
 
@@ -50,12 +60,13 @@ Game token required (`Authorization: Bearer`), for an account: a guest gets
 
 - `POST /v1/casino/roulette` `{"bets": [{"kind": "red", "amount": 10}, {"kind": "number", "value": 17, "amount": 5}]}`
   → `{id, number, color, bets: [{kind, value?, amount, payout}], staked, won, balance}`.
-- `GET /v1/casino/blackjack` → `{hand: Hand | null, balance}`, the hand in play.
-- `POST /v1/casino/blackjack` `{"bet": 20}` → `{hand, balance}`; 409
+- `GET /v1/casino/blackjack` → `{tables: [{slug, min_bet, max_bet, decks}], hand: Hand | null, balance}`.
+- `POST /v1/casino/blackjack` `{"table": "classique", "bet": 20}` → `{hand, balance}`; 422 on
+  `table` (`unknown`) or `bet` (`below_minimum`, `above_maximum`); 409
   `hand_in_play` while one is in play.
 - `POST /v1/casino/blackjack/{id}` `{"action": "hit" | "stand" | "double"}` → `{hand, balance}`.
 
-`Hand`: `{id, bet, stake, doubled, player: Side, dealer: Side, status:
+`Hand`: `{id, table, bet, stake, doubled, player: Side, dealer: Side, status:
 "playing" | "ended", outcome: "blackjack" | "win" | "push" | "lose" | "bust" |
 null, payout, actions}`. `Side`: `{cards: [{rank, suit}], total, soft,
 hidden}`; while the hand is in play the dealer shows one card, `hidden: 1`.

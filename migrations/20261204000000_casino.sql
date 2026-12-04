@@ -8,6 +8,8 @@
 CREATE TABLE game.casino_blackjack (
     id uuid PRIMARY KEY,
     user_id bigint NOT NULL REFERENCES site.users (id) ON DELETE CASCADE,
+    -- The table (src/casino/blackjack.rs, TABLES): its limits and its shoe.
+    table_slug text NOT NULL,
     bet integer NOT NULL CHECK (bet > 0),
     state jsonb NOT NULL,
     outcome text CHECK (outcome IN ('blackjack', 'win', 'push', 'lose', 'bust')),

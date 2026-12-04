@@ -1,6 +1,7 @@
 //! Blackjack against the dealer, one hand at a time.
 //!
-//! Six decks shuffled for each hand. The player may hit, stand, or double
+//! Several tables (`TABLES`), each with its bet limits and its number of
+//! decks, shuffled for each hand. The player may hit, stand, or double
 //! on the first two cards (the stake doubles, one card more, then the
 //! dealer plays). No split, no insurance. The dealer draws to 16 and stands
 //! on every 17, soft ones included. A natural blackjack pays 3 to 2
@@ -10,8 +11,43 @@ use serde::{Deserialize, Serialize};
 
 use super::random_below;
 
-/// Decks in the shoe.
-pub const DECKS: usize = 6;
+/// A blackjack table: its bet limits and the decks in its shoe. The rules
+/// are the same at every table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Table {
+    pub slug: &'static str,
+    pub min_bet: i64,
+    /// `None`: no limit but the balance.
+    pub max_bet: Option<i64>,
+    pub decks: usize,
+}
+
+/// The tables, from the smallest stakes to the largest.
+pub const TABLES: [Table; 3] = [
+    Table {
+        slug: "decouverte",
+        min_bet: 1,
+        max_bet: Some(25),
+        decks: 2,
+    },
+    Table {
+        slug: "classique",
+        min_bet: 10,
+        max_bet: Some(500),
+        decks: 6,
+    },
+    Table {
+        slug: "salon-prive",
+        min_bet: 100,
+        max_bet: None,
+        decks: 8,
+    },
+];
+
+/// The table named `slug`.
+pub fn table(slug: &str) -> Option<&'static Table> {
+    TABLES.iter().find(|t| t.slug == slug)
+}
 
 /// A card, 0 to 51: rank `n % 13` (0 = ace … 12 = king), suit `n / 13`
 /// (0 spades, 1 hearts, 2 diamonds, 3 clubs).
@@ -86,10 +122,10 @@ pub fn is_blackjack(cards: &[Card]) -> bool {
     cards.len() == 2 && total(cards).0 == 21
 }
 
-/// A fresh shoe of `DECKS` decks, shuffled (Fisher–Yates). `None` if the
+/// A fresh shoe of `decks` decks, shuffled (Fisher–Yates). `None` if the
 /// random generator fails.
-pub fn shoe() -> Option<Vec<Card>> {
-    let mut cards: Vec<Card> = (0..DECKS).flat_map(|_| 0..52u8).collect();
+pub fn shoe(decks: usize) -> Option<Vec<Card>> {
+    let mut cards: Vec<Card> = (0..decks).flat_map(|_| 0..52u8).collect();
     for i in (1..cards.len()).rev() {
         let j = random_below(u32::try_from(i + 1).ok()?)? as usize;
         cards.swap(i, j);
@@ -239,7 +275,7 @@ mod tests {
 
     #[test]
     fn a_shoe_holds_six_full_decks() {
-        let mut shoe = shoe().unwrap_or_default();
+        let mut shoe = shoe(6).unwrap_or_default();
         assert_eq!(shoe.len(), 312);
         shoe.sort_unstable();
         let mut expected: Vec<Card> = (0..6).flat_map(|_| 0..52u8).collect();
@@ -324,6 +360,14 @@ mod tests {
         assert!(hand.play(Action::Stand));
         assert_eq!(hand.outcome, Some(Outcome::Push));
         assert_eq!(hand.payout(7), 7);
+    }
+
+    #[test]
+    fn tables_go_up_in_stakes() {
+        assert_eq!(table("classique").map(|t| t.decks), Some(6));
+        assert!(table("casino-royal").is_none());
+        assert!(TABLES.windows(2).all(|w| w[0].min_bet < w[1].min_bet));
+        assert_eq!(shoe(2).map(|s| s.len()), Some(104));
     }
 
     #[test]
