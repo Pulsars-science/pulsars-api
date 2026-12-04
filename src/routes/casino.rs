@@ -6,7 +6,9 @@
 //! `roulette:<id>:mise|gain`, `blackjack:<id>:mise|double|gain`. A stake
 //! larger than the balance is refused (409 `insufficient_brains`).
 
-use axum::extract::{OriginalUri, Path, State};
+use std::time::{Duration, Instant};
+
+use axum::extract::{OriginalUri, Path, RawQuery, State};
 use axum::response::Response;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
@@ -16,9 +18,10 @@ use uuid::Uuid;
 
 use super::site::ok;
 use crate::auth::{self, AuthUser};
-use crate::casino::blackjack::{self, Action, Hand, Outcome};
+use crate::casino::blackjack::{self, Action, Outcome};
 use crate::casino::random_below;
 use crate::casino::roulette::{self, Bet};
+use crate::casino::salle::{Phase, Play, SALLE, SEATS, Sitter, TableState};
 use crate::db::{brains, members};
 use crate::error::{ApiError, ParameterError};
 use crate::extract::Json;
@@ -180,12 +183,202 @@ pub async fn roulette(
     }))
 }
 
-// --- Blackjack --------------------------------------------------------------
+// --- Blackjack, several players ----------------------------------------------
+
+/// How long a reader waits for the table to change before an answer.
+const LONG_POLL: Duration = Duration::from_secs(20);
 
 #[derive(Debug, Serialize)]
-struct CardView {
-    rank: &'static str,
-    suit: &'static str,
+struct LevelView {
+    #[serde(flatten)]
+    table: blackjack::Table,
+    /// Tables open at this level, and the people sitting at them.
+    open_tables: usize,
+    people: usize,
+}
+
+#[derive(Debug, Serialize)]
+struct MySeat {
+    table_id: String,
+    table: &'static str,
+}
+
+#[derive(Debug, Serialize)]
+struct Lobby {
+    tables: Vec<LevelView>,
+    /// Where the player sits, if anywhere.
+    seat: Option<MySeat>,
+    balance: i64,
+}
+
+/// `GET /v1/casino/blackjack`: the levels, how busy they are, where the
+/// player sits, the balance.
+pub async fn blackjack_lobby(
+    State(state): State<AppState>,
+    AuthUser(claims): AuthUser,
+    OriginalUri(uri): OriginalUri,
+) -> Result<Response, ApiError> {
+    let user_id = player(&claims, uri.path())?;
+    SALLE.recover(&state.db).await?;
+    let counts = SALLE.counts().await;
+    let seat = SALLE.seat_of(user_id).await.map(|(id, table)| MySeat {
+        table_id: id.to_string(),
+        table,
+    });
+    Ok(ok(Lobby {
+        tables: blackjack::TABLES
+            .iter()
+            .map(|t| {
+                let (open_tables, people) = counts.get(t.slug).copied().unwrap_or_default();
+                LevelView {
+                    table: *t,
+                    open_tables,
+                    people,
+                }
+            })
+            .collect(),
+        seat,
+        balance: i64::from(members::brains(&state.db, user_id).await?),
+    }))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct JoinBody {
+    pub table: String,
+}
+
+/// `POST /v1/casino/blackjack/join`: a seat at a table of this level.
+pub async fn blackjack_join(
+    State(state): State<AppState>,
+    AuthUser(claims): AuthUser,
+    OriginalUri(uri): OriginalUri,
+    Json(body): Json<JoinBody>,
+) -> Result<Response, ApiError> {
+    let user_id = player(&claims, uri.path())?;
+    let level = blackjack::table(&body.table)
+        .ok_or_else(|| field("table", "unknown", "There is no table with this name."))?;
+    SALLE.recover(&state.db).await?;
+    let pseudo = claims.name.clone().unwrap_or_else(|| format!("#{user_id}"));
+    let id = SALLE.join(&state.db, level, user_id, &pseudo).await;
+    Ok(ok(MySeat {
+        table_id: id.to_string(),
+        table: level.slug,
+    }))
+}
+
+#[derive(Debug, Serialize)]
+struct SeatView {
+    index: usize,
+    /// `person` or `bot`.
+    kind: &'static str,
+    name: String,
+    me: bool,
+    bet: Option<i64>,
+    cards: Vec<CardView>,
+    total: u32,
+    soft: bool,
+    doubled: bool,
+    done: bool,
+    outcome: Option<Outcome>,
+    payout: Option<i64>,
+}
+
+#[derive(Debug, Serialize)]
+struct DealerView {
+    cards: Vec<CardView>,
+    hidden: usize,
+    total: u32,
+    soft: bool,
+}
+
+#[derive(Debug, Serialize)]
+struct TableView {
+    id: String,
+    table: &'static str,
+    version: u64,
+    phase: Phase,
+    /// What is left of the phase or of the current turn.
+    remaining_ms: u64,
+    /// The seat whose turn it is.
+    turn: Option<usize>,
+    dealer: DealerView,
+    seats: Vec<Option<SeatView>>,
+    my_seat: Option<usize>,
+    /// What the player may do now: `bet`, `hit`, `stand`, `double`.
+    actions: Vec<&'static str>,
+    balance: i64,
+}
+
+fn table_view(st: &TableState, user_id: i64, balance: i64) -> TableView {
+    let now = Instant::now();
+    let mine = st.person_seat(user_id);
+    let shown: &[blackjack::Card] = if st.phase == Phase::Playing {
+        &st.dealer[..1.min(st.dealer.len())]
+    } else {
+        &st.dealer
+    };
+    let (dealer_total, dealer_soft) = blackjack::total(shown);
+    let seats = (0..SEATS)
+        .map(|i| {
+            st.seats[i].as_ref().map(|seat| {
+                let (kind, name) = match &seat.sitter {
+                    Sitter::Person { pseudo, .. } => ("person", pseudo.clone()),
+                    Sitter::Bot { name, .. } => ("bot", (*name).to_owned()),
+                };
+                let play = seat.play.clone().unwrap_or_default();
+                let (total, soft) = blackjack::total(&play.cards);
+                SeatView {
+                    index: i,
+                    kind,
+                    name,
+                    me: mine == Some(i),
+                    bet: seat.play.as_ref().map(|p| p.bet),
+                    cards: cards(&play.cards),
+                    total,
+                    soft,
+                    doubled: play.doubled,
+                    done: play.done,
+                    outcome: play.outcome,
+                    payout: play.payout,
+                }
+            })
+        })
+        .collect();
+    let mut actions = Vec::new();
+    if let Some(i) = mine {
+        if st.phase == Phase::Betting && st.seats[i].as_ref().is_some_and(|s| s.play.is_none()) {
+            actions.push("bet");
+        }
+        for (action, code) in [
+            (Action::Hit, "hit"),
+            (Action::Stand, "stand"),
+            (Action::Double, "double"),
+        ] {
+            if st.open_action(i, action) {
+                actions.push(code);
+            }
+        }
+    }
+    TableView {
+        id: st.id.to_string(),
+        table: st.level.slug,
+        version: st.version,
+        phase: st.phase,
+        remaining_ms: u64::try_from(st.until.saturating_duration_since(now).as_millis())
+            .unwrap_or(0),
+        turn: st.turn,
+        dealer: DealerView {
+            cards: cards(shown),
+            hidden: st.dealer.len() - shown.len(),
+            total: dealer_total,
+            soft: dealer_soft,
+        },
+        seats,
+        my_seat: mine,
+        actions,
+        balance,
+    }
 }
 
 fn cards(cards: &[blackjack::Card]) -> Vec<CardView> {
@@ -199,254 +392,144 @@ fn cards(cards: &[blackjack::Card]) -> Vec<CardView> {
 }
 
 #[derive(Debug, Serialize)]
-struct Side {
-    cards: Vec<CardView>,
-    /// The total of the visible cards.
-    total: u32,
-    soft: bool,
-    /// Cards dealt face down: the dealer's second while the hand is in play.
-    hidden: usize,
+struct CardView {
+    rank: &'static str,
+    suit: &'static str,
 }
 
-#[derive(Debug, Serialize)]
-struct HandView {
-    id: String,
-    /// The table it is played at (`blackjack::TABLES`).
-    table: String,
-    bet: i64,
-    /// The bet, twice it once doubled.
-    stake: i64,
-    doubled: bool,
-    player: Side,
-    dealer: Side,
-    /// `playing` or `ended`.
-    status: &'static str,
-    outcome: Option<Outcome>,
-    /// What the hand gave back (stake included), once ended.
-    payout: Option<i64>,
-    actions: Vec<Action>,
-}
-
-fn view(id: Uuid, table: &str, bet: i64, hand: &Hand) -> HandView {
-    let ended = hand.outcome.is_some();
-    let (player_total, player_soft) = blackjack::total(&hand.player);
-    let shown: &[blackjack::Card] = if ended {
-        &hand.dealer
-    } else {
-        &hand.dealer[..1.min(hand.dealer.len())]
-    };
-    let (dealer_total, dealer_soft) = blackjack::total(shown);
-    HandView {
-        id: id.to_string(),
-        table: table.to_owned(),
-        bet,
-        stake: hand.stake(bet),
-        doubled: hand.doubled,
-        player: Side {
-            cards: cards(&hand.player),
-            total: player_total,
-            soft: player_soft,
-            hidden: 0,
-        },
-        dealer: Side {
-            cards: cards(shown),
-            total: dealer_total,
-            soft: dealer_soft,
-            hidden: hand.dealer.len() - shown.len(),
-        },
-        status: if ended { "ended" } else { "playing" },
-        outcome: hand.outcome,
-        payout: ended.then(|| hand.payout(bet)),
-        actions: hand.actions(),
+fn no_table(path: &str) -> ApiError {
+    ApiError::NotFound {
+        detail: "This table is closed, or you do not sit at it.".to_owned(),
+        instance: Some(path.to_owned()),
     }
 }
 
-#[derive(Debug, Serialize)]
-struct Seat {
-    /// The hand in play, `null` when none.
-    hand: Option<HandView>,
-    balance: i64,
+fn table_id(id: &str, path: &str) -> Result<Uuid, ApiError> {
+    Uuid::parse_str(id).map_err(|_| no_table(path))
 }
 
-/// `GET /v1/casino/blackjack` adds the tables to choose from.
-#[derive(Debug, Serialize)]
-struct Lobby {
-    tables: &'static [blackjack::Table],
-    hand: Option<HandView>,
-    balance: i64,
-}
-
-#[derive(sqlx::FromRow)]
-struct HandRow {
-    id: Uuid,
-    table_slug: String,
-    bet: i32,
-    state: sqlx::types::Json<Hand>,
-}
-
-async fn in_play(
-    conn: &mut PgConnection,
-    user_id: i64,
-    lock: bool,
-) -> Result<Option<HandRow>, sqlx::Error> {
-    let sql = if lock {
-        "SELECT id, table_slug, bet, state FROM game.casino_blackjack
-          WHERE user_id = $1 AND ended_at IS NULL FOR UPDATE"
-    } else {
-        "SELECT id, table_slug, bet, state FROM game.casino_blackjack
-          WHERE user_id = $1 AND ended_at IS NULL"
-    };
-    sqlx::query_as(sql).bind(user_id).fetch_optional(conn).await
-}
-
-/// Saves `hand`, and settles it when it is over: the winning is credited.
-async fn save(
-    conn: &mut PgConnection,
-    user_id: i64,
-    id: Uuid,
-    bet: i64,
-    hand: &Hand,
-) -> Result<(), ApiError> {
-    let ended = hand.outcome.is_some();
-    let payout = ended.then(|| hand.payout(bet));
-    let payout_i32 = payout
-        .map(i32::try_from)
-        .transpose()
-        .map_err(|_| ApiError::Internal("blackjack payout out of range".to_owned()))?;
-    sqlx::query(
-        "UPDATE game.casino_blackjack
-            SET state = $2, outcome = $3, payout = $4,
-                ended_at = CASE WHEN $3::text IS NULL THEN NULL ELSE now() END
-          WHERE id = $1",
-    )
-    .bind(id)
-    .bind(sqlx::types::Json(hand))
-    .bind(hand.outcome.map(|o| match o {
-        Outcome::Blackjack => "blackjack",
-        Outcome::Win => "win",
-        Outcome::Push => "push",
-        Outcome::Lose => "lose",
-        Outcome::Bust => "bust",
-    }))
-    .bind(payout_i32)
-    .execute(&mut *conn)
-    .await?;
-    if let Some(payout) = payout {
-        movement(
-            conn,
-            user_id,
-            payout,
-            &format!("blackjack:{id}:gain"),
-            json!({"game": "blackjack", "hand": id.to_string(), "outcome": hand.outcome}),
-        )
-        .await?;
+/// Marks the person as present, and gives their seat.
+fn present(st: &mut TableState, user_id: i64) -> Option<usize> {
+    let seat = st.person_seat(user_id)?;
+    if let Some(s) = st.seats[seat].as_mut()
+        && let Sitter::Person { seen, .. } = &mut s.sitter
+    {
+        *seen = Instant::now();
     }
-    Ok(())
+    Some(seat)
 }
 
-/// `GET /v1/casino/blackjack`: the tables, the hand in play if any, and
-/// the balance.
-pub async fn blackjack_table(
+/// `GET /v1/casino/blackjack/tables/{id}?since=<version>`: the table. With
+/// `since`, waits (up to 20 s) until the table changes past that version.
+pub async fn blackjack_view(
     State(state): State<AppState>,
     AuthUser(claims): AuthUser,
     OriginalUri(uri): OriginalUri,
+    Path(id): Path<String>,
+    RawQuery(query): RawQuery,
 ) -> Result<Response, ApiError> {
-    let user_id = player(&claims, uri.path())?;
-    let mut conn = state.db.acquire().await?;
-    let row = in_play(&mut conn, user_id, false).await?;
+    let path = uri.path();
+    let user_id = player(&claims, path)?;
+    let ctl = SALLE
+        .get(table_id(&id, path)?)
+        .ok_or_else(|| no_table(path))?;
+    let since: Option<u64> = query
+        .as_deref()
+        .and_then(|q| q.split('&').find_map(|kv| kv.strip_prefix("since=")))
+        .and_then(|v| v.parse().ok());
+    if let Some(since) = since {
+        let mut rx = ctl.version.subscribe();
+        if *rx.borrow() <= since {
+            let _ = tokio::time::timeout(LONG_POLL, rx.wait_for(|v| *v > since)).await;
+        }
+    }
     let balance = i64::from(members::brains(&state.db, user_id).await?);
-    Ok(ok(Lobby {
-        tables: &blackjack::TABLES,
-        hand: row.map(|r| view(r.id, &r.table_slug, i64::from(r.bet), &r.state.0)),
-        balance,
-    }))
+    let mut st = ctl.state.lock().await;
+    if st.closed || present(&mut st, user_id).is_none() {
+        return Err(no_table(path));
+    }
+    Ok(ok(table_view(&st, user_id, balance)))
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct DealBody {
-    /// The table's slug (`blackjack::TABLES`).
-    pub table: String,
+pub struct BetBody {
     pub bet: i64,
 }
 
-/// `POST /v1/casino/blackjack`: a new hand at `table`, for `bet` brains,
-/// within the table's limits.
-pub async fn blackjack_deal(
+/// `POST /v1/casino/blackjack/tables/{id}/bet`: the bet for this round.
+pub async fn blackjack_bet(
     State(state): State<AppState>,
     AuthUser(claims): AuthUser,
     OriginalUri(uri): OriginalUri,
-    Json(body): Json<DealBody>,
+    Path(id): Path<String>,
+    Json(body): Json<BetBody>,
 ) -> Result<Response, ApiError> {
     let path = uri.path();
     let user_id = player(&claims, path)?;
-    let table = blackjack::table(&body.table)
-        .ok_or_else(|| field("table", "unknown", "There is no table with this name."))?;
-    if body.bet < table.min_bet {
+    let ctl = SALLE
+        .get(table_id(&id, path)?)
+        .ok_or_else(|| no_table(path))?;
+    let mut st = ctl.state.lock().await;
+    let seat = present(&mut st, user_id).ok_or_else(|| no_table(path))?;
+    if st.phase != Phase::Betting || st.seats[seat].as_ref().is_some_and(|s| s.play.is_some()) {
+        return Err(field("bet", "not_open", "Bets are closed for this round."));
+    }
+    let level = st.level;
+    if body.bet < level.min_bet {
         return Err(field(
             "bet",
             "below_minimum",
-            &format!("The minimum bet at this table is {}.", table.min_bet),
+            &format!("The minimum bet at this table is {}.", level.min_bet),
         ));
     }
-    if table.max_bet.is_some_and(|max| body.bet > max) {
+    if level.max_bet.is_some_and(|max| body.bet > max) || body.bet > MAX_STAKE / 2 {
         return Err(field(
             "bet",
             "above_maximum",
             "This bet is over the table's maximum.",
         ));
     }
-    // A double makes it twice the bet, and a natural pays 2.5 times that.
-    if body.bet > MAX_STAKE / 2 {
-        return Err(field("bet", "too_large", "This bet is too large."));
-    }
-    let shoe = blackjack::shoe(table.decks).ok_or_else(random_failed)?;
-    let hand = Hand::deal(shoe).ok_or_else(random_failed)?;
-    let bet =
-        i32::try_from(body.bet).map_err(|_| field("bet", "too_large", "This bet is too large."))?;
+    let bet = i32::try_from(body.bet)
+        .map_err(|_| field("bet", "above_maximum", "This bet is too large."))?;
 
+    let row = Uuid::now_v7();
     let mut tx = state.db.begin().await?;
     let balance = brains::lock_balance(&mut tx, user_id)
         .await?
         .ok_or_else(|| gone(path))?;
-    if in_play(&mut tx, user_id, true).await?.is_some() {
-        return Err(ApiError::Conflict {
-            reason: "hand_in_play",
-            detail: "Finish the hand in play first.".to_owned(),
-        });
-    }
     if body.bet > balance {
         return Err(insufficient(balance, body.bet));
     }
-    let id = Uuid::now_v7();
     sqlx::query(
         "INSERT INTO game.casino_blackjack (id, user_id, table_slug, bet, state)
-         VALUES ($1, $2, $3, $4, $5)",
+         VALUES ($1, $2, $3, $4, '{}'::jsonb)",
     )
-    .bind(id)
+    .bind(row)
     .bind(user_id)
-    .bind(table.slug)
+    .bind(level.slug)
     .bind(bet)
-    .bind(sqlx::types::Json(&hand))
     .execute(&mut *tx)
     .await?;
     movement(
         &mut tx,
         user_id,
         -body.bet,
-        &format!("blackjack:{id}:mise"),
-        json!({"game": "blackjack", "hand": id.to_string()}),
+        &format!("blackjack:{row}:mise"),
+        json!({"game": "blackjack", "hand": row.to_string(), "table": st.id.to_string()}),
     )
     .await?;
-    // A natural on either side ends the hand at once.
-    save(&mut tx, user_id, id, body.bet, &hand).await?;
     tx.commit().await?;
 
-    let balance = balance - body.bet + hand.outcome.map_or(0, |_| hand.payout(body.bet));
-    Ok(ok(Seat {
-        hand: Some(view(id, table.slug, body.bet, &hand)),
-        balance,
-    }))
+    if let Some(s) = st.seats[seat].as_mut() {
+        s.play = Some(Play {
+            bet: body.bet,
+            row: Some(row),
+            ..Play::default()
+        });
+    }
+    st.changed(&ctl.version);
+    Ok(ok(table_view(&st, user_id, balance - body.bet)))
 }
 
 #[derive(Debug, Deserialize)]
@@ -455,7 +538,8 @@ pub struct ActionBody {
     pub action: Action,
 }
 
-/// `POST /v1/casino/blackjack/{id}`: hit, stand or double on the hand in play.
+/// `POST /v1/casino/blackjack/tables/{id}/action`: hit, stand or double,
+/// on the player's turn.
 pub async fn blackjack_action(
     State(state): State<AppState>,
     AuthUser(claims): AuthUser,
@@ -465,32 +549,29 @@ pub async fn blackjack_action(
 ) -> Result<Response, ApiError> {
     let path = uri.path();
     let user_id = player(&claims, path)?;
-    let not_found = || ApiError::NotFound {
-        detail: "No hand in play with this id.".to_owned(),
-        instance: Some(path.to_owned()),
-    };
-    let id = Uuid::parse_str(&id).map_err(|_| not_found())?;
-
-    let mut tx = state.db.begin().await?;
-    let mut balance = brains::lock_balance(&mut tx, user_id)
-        .await?
-        .ok_or_else(|| gone(path))?;
-    let row = in_play(&mut tx, user_id, true)
-        .await?
-        .filter(|r| r.id == id)
-        .ok_or_else(not_found)?;
-    let bet = i64::from(row.bet);
-    let table_slug = row.table_slug;
-    let mut hand = row.state.0;
-
+    let ctl = SALLE
+        .get(table_id(&id, path)?)
+        .ok_or_else(|| no_table(path))?;
+    let mut st = ctl.state.lock().await;
+    let seat = present(&mut st, user_id).ok_or_else(|| no_table(path))?;
+    if !st.open_action(seat, body.action) {
+        return Err(field(
+            "action",
+            "not_allowed",
+            "This action is not open now.",
+        ));
+    }
     if body.action == Action::Double {
-        if !hand.actions().contains(&Action::Double) {
-            return Err(field(
-                "action",
-                "not_allowed",
-                "Doubling is only open on the first two cards.",
-            ));
-        }
+        let (bet, row) = st.seats[seat]
+            .as_ref()
+            .and_then(|s| s.play.as_ref())
+            .map(|p| (p.bet, p.row))
+            .unwrap_or_default();
+        let row = row.ok_or_else(|| no_table(path))?;
+        let mut tx = state.db.begin().await?;
+        let balance = brains::lock_balance(&mut tx, user_id)
+            .await?
+            .ok_or_else(|| gone(path))?;
         if bet > balance {
             return Err(insufficient(balance, bet));
         }
@@ -498,25 +579,55 @@ pub async fn blackjack_action(
             &mut tx,
             user_id,
             -bet,
-            &format!("blackjack:{id}:double"),
-            json!({"game": "blackjack", "hand": id.to_string()}),
+            &format!("blackjack:{row}:double"),
+            json!({"game": "blackjack", "hand": row.to_string()}),
         )
         .await?;
-        balance -= bet;
+        // For a refund if the API stops before the end of the round.
+        sqlx::query("UPDATE game.casino_blackjack SET state = jsonb_set(state, '{doubled}', 'true') WHERE id = $1")
+            .bind(row)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
     }
-    if !hand.play(body.action) {
-        return Err(field(
-            "action",
-            "not_allowed",
-            "This action is not open now.",
-        ));
-    }
-    save(&mut tx, user_id, id, bet, &hand).await?;
-    tx.commit().await?;
+    st.act(seat, body.action, Instant::now());
+    st.changed(&ctl.version);
+    let balance = i64::from(members::brains(&state.db, user_id).await?);
+    Ok(ok(table_view(&st, user_id, balance)))
+}
 
-    balance += hand.outcome.map_or(0, |_| hand.payout(bet));
-    Ok(ok(Seat {
-        hand: Some(view(id, &table_slug, bet, &hand)),
-        balance,
-    }))
+/// `POST /v1/casino/blackjack/tables/{id}/leave`: gets up. With a hand in
+/// play, after the round (the hand stands when its turn comes).
+pub async fn blackjack_leave(
+    State(_state): State<AppState>,
+    AuthUser(claims): AuthUser,
+    OriginalUri(uri): OriginalUri,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    let path = uri.path();
+    let user_id = player(&claims, path)?;
+    let ctl = SALLE
+        .get(table_id(&id, path)?)
+        .ok_or_else(|| no_table(path))?;
+    let mut st = ctl.state.lock().await;
+    let seat = st.person_seat(user_id).ok_or_else(|| no_table(path))?;
+    let in_play = st.seats[seat]
+        .as_ref()
+        .is_some_and(|s| s.play.as_ref().is_some_and(|p| p.bet > 0))
+        && st.phase != Phase::Betting;
+    if in_play {
+        if let Some(Sitter::Person { leaving, .. }) = st.seats[seat].as_mut().map(|s| &mut s.sitter)
+        {
+            *leaving = true;
+        }
+    } else if st.seats[seat].as_ref().is_some_and(|s| s.play.is_none()) {
+        st.seats[seat] = None;
+    } else if let Some(Sitter::Person { leaving, .. }) =
+        st.seats[seat].as_mut().map(|s| &mut s.sitter)
+    {
+        // A bet placed, the round not dealt yet: it is played out.
+        *leaving = true;
+    }
+    st.changed(&ctl.version);
+    Ok(ok(json!({"left": true})))
 }

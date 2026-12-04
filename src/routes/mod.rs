@@ -164,13 +164,27 @@ pub fn router(state: AppState) -> Router {
         )
         .route(
             "/v1/casino/blackjack",
-            get(casino::blackjack_table)
-                .post(casino::blackjack_deal)
-                .options(preflight),
+            get(casino::blackjack_lobby).options(preflight),
         )
         .route(
-            "/v1/casino/blackjack/{id}",
+            "/v1/casino/blackjack/join",
+            post(casino::blackjack_join).options(preflight),
+        )
+        .route(
+            "/v1/casino/blackjack/tables/{id}",
+            get(casino::blackjack_view).options(preflight),
+        )
+        .route(
+            "/v1/casino/blackjack/tables/{id}/bet",
+            post(casino::blackjack_bet).options(preflight),
+        )
+        .route(
+            "/v1/casino/blackjack/tables/{id}/action",
             post(casino::blackjack_action).options(preflight),
+        )
+        .route(
+            "/v1/casino/blackjack/tables/{id}/leave",
+            post(casino::blackjack_leave).options(preflight),
         )
         .route(
             "/v1/game/admin/stats",

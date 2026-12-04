@@ -1,0 +1,937 @@
+//! Blackjack with several players: the tables, in memory.
+//!
+//! A table has five seats facing one dealer. Several tables run at each
+//! level (`blackjack::TABLES`): a player joining a level sits at the fullest
+//! table with a free seat, or opens a new one. When fewer than three people
+//! sit at a table, bots fill seats; they play basic strategy with pretend
+//! money and never touch the ledger. A bot gives its seat to a person.
+//!
+//! A round: bets (15 s, or less once every person has bet), the deal, each
+//! seat's turn (20 s for a person, who stands when the time runs out), the
+//! dealer, the payouts, a short pause, and again. Everyone plays against the
+//! dealer; the rules and payouts are those of `blackjack`.
+//!
+//! Each table has its driver task (`drive`), which moves the round along
+//! on a clock. Readers follow it by long polling on its `version`.
+//!
+//! The stakes go through the ledger (`routes::casino`): a person's hand is
+//! a row of `game.casino_blackjack`, written when the bet is placed and
+//! settled at the end of the round. If the API stops mid-round, the rows
+//! left in play are refunded at the next start (`recover`).
+
+use std::collections::HashMap;
+use std::sync::{Arc, LazyLock};
+use std::time::{Duration, Instant};
+
+use chrono::Utc;
+use serde::Serialize;
+use serde_json::json;
+use sqlx::PgPool;
+use tokio::sync::{Mutex, OnceCell, watch};
+use uuid::Uuid;
+
+use super::blackjack::{self, Action, Card, Outcome, Table};
+use super::random_below;
+use crate::db::brains;
+
+pub const SEATS: usize = 5;
+/// Below this many people at a table, bots fill seats.
+pub const WITH_BOTS_UNDER: usize = 3;
+pub const BETTING: Duration = Duration::from_secs(15);
+pub const TURN: Duration = Duration::from_secs(20);
+pub const RESULTS: Duration = Duration::from_secs(6);
+/// A person who has not looked at the table for this long leaves it.
+pub const AWAY: Duration = Duration::from_secs(45);
+/// A table with nobody at it closes after this long.
+pub const EMPTY_FOR: Duration = Duration::from_secs(60);
+const TICK: Duration = Duration::from_millis(200);
+
+const BOT_NAMES: [&str; 10] = [
+    "Curie", "Fermi", "Noether", "Hubble", "Lovelace", "Kepler", "Bohr", "Meitner", "Pascal",
+    "Turing",
+];
+
+/// Who sits on a seat.
+#[derive(Debug, Clone)]
+pub enum Sitter {
+    Person {
+        user_id: i64,
+        pseudo: String,
+        seen: Instant,
+        leaving: bool,
+    },
+    Bot {
+        name: &'static str,
+        bet_at: Option<Instant>,
+        act_at: Option<Instant>,
+    },
+}
+
+/// A seat's part in the current round.
+#[derive(Debug, Clone, Default)]
+pub struct Play {
+    pub bet: i64,
+    /// The person's row in `game.casino_blackjack` (none for a bot).
+    pub row: Option<Uuid>,
+    pub cards: Vec<Card>,
+    pub doubled: bool,
+    pub done: bool,
+    pub outcome: Option<Outcome>,
+    pub payout: Option<i64>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Seat {
+    pub sitter: Sitter,
+    pub play: Option<Play>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Phase {
+    Betting,
+    Playing,
+    Results,
+}
+
+#[derive(Debug)]
+pub struct TableState {
+    pub id: Uuid,
+    pub level: &'static Table,
+    pub seats: [Option<Seat>; SEATS],
+    pub phase: Phase,
+    /// When the phase (or the current turn) ends.
+    pub until: Instant,
+    /// The seat whose turn it is, while `Playing`.
+    pub turn: Option<usize>,
+    pub dealer: Vec<Card>,
+    pub shoe: Vec<Card>,
+    pub version: u64,
+    pub empty_since: Option<Instant>,
+    pub closed: bool,
+}
+
+pub struct TableCtl {
+    pub state: Mutex<TableState>,
+    pub version: watch::Sender<u64>,
+}
+
+/// Every open table.
+#[derive(Default)]
+pub struct Salle {
+    pub tables: std::sync::Mutex<HashMap<Uuid, Arc<TableCtl>>>,
+    recovered: OnceCell<()>,
+}
+
+pub static SALLE: LazyLock<Salle> = LazyLock::new(Salle::default);
+
+/// A ledger movement of the casino (nothing for 0).
+pub async fn movement(
+    db: &PgPool,
+    user_id: i64,
+    amount: i64,
+    key: &str,
+    details: serde_json::Value,
+) -> Result<(), sqlx::Error> {
+    let Ok(amount) = i32::try_from(amount) else {
+        return Ok(());
+    };
+    let mut conn = db.acquire().await?;
+    brains::credit(
+        &mut conn,
+        user_id,
+        amount,
+        "casino",
+        key,
+        details,
+        Utc::now(),
+    )
+    .await?;
+    Ok(())
+}
+
+impl Salle {
+    /// Once per process: refunds the hands a previous process left in play.
+    pub async fn recover(&self, db: &PgPool) -> Result<(), sqlx::Error> {
+        self.recovered
+            .get_or_try_init(|| async {
+                let rows: Vec<(Uuid, i64, i32, bool)> = sqlx::query_as(
+                    "SELECT id, user_id, bet, coalesce((state->>'doubled')::boolean, false)
+                       FROM game.casino_blackjack WHERE ended_at IS NULL",
+                )
+                .fetch_all(db)
+                .await?;
+                for (id, user_id, bet, doubled) in rows {
+                    let stake = i64::from(bet) * if doubled { 2 } else { 1 };
+                    movement(db, user_id, stake, &format!("blackjack:{id}:rembourse"), json!({"game": "blackjack", "hand": id.to_string()})).await?;
+                    sqlx::query(
+                        "UPDATE game.casino_blackjack SET outcome = 'refund', payout = $2, ended_at = now() WHERE id = $1",
+                    )
+                    .bind(id)
+                    .bind(i32::try_from(stake).unwrap_or(i32::MAX))
+                    .execute(db)
+                    .await?;
+                }
+                Ok(())
+            })
+            .await
+            .map(|_| ())
+    }
+
+    pub fn get(&self, id: Uuid) -> Option<Arc<TableCtl>> {
+        self.tables.lock().ok()?.get(&id).cloned()
+    }
+
+    fn all(&self) -> Vec<Arc<TableCtl>> {
+        self.tables
+            .lock()
+            .map(|t| t.values().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    /// The table where `user_id` sits, if any.
+    pub async fn seat_of(&self, user_id: i64) -> Option<(Uuid, &'static str)> {
+        for ctl in self.all() {
+            let st = ctl.state.lock().await;
+            if !st.closed && st.person_seat(user_id).is_some() {
+                return Some((st.id, st.level.slug));
+            }
+        }
+        None
+    }
+
+    /// People and tables at each level, for the lobby.
+    pub async fn counts(&self) -> HashMap<&'static str, (usize, usize)> {
+        let mut counts: HashMap<&'static str, (usize, usize)> = HashMap::new();
+        for ctl in self.all() {
+            let st = ctl.state.lock().await;
+            if st.closed {
+                continue;
+            }
+            let entry = counts.entry(st.level.slug).or_default();
+            entry.0 += 1;
+            entry.1 += st.people();
+        }
+        counts
+    }
+
+    /// Seats `user_id` at a table of `level`: where they already sit, else
+    /// the fullest table with a seat for a person, else a new one.
+    pub async fn join(
+        &self,
+        db: &PgPool,
+        level: &'static Table,
+        user_id: i64,
+        pseudo: &str,
+    ) -> Uuid {
+        if let Some((id, _)) = self.seat_of(user_id).await {
+            return id;
+        }
+        let mut best: Option<(usize, Arc<TableCtl>)> = None;
+        for ctl in self.all() {
+            let st = ctl.state.lock().await;
+            if st.closed || st.level.slug != level.slug {
+                continue;
+            }
+            let people = st.people();
+            if people < SEATS && best.as_ref().is_none_or(|(n, _)| people > *n) {
+                best = Some((people, Arc::clone(&ctl)));
+            }
+        }
+        let ctl = match best {
+            Some((_, ctl)) => ctl,
+            None => self.open(db, level),
+        };
+        let mut st = ctl.state.lock().await;
+        st.seat_person(user_id, pseudo);
+        if st.phase == Phase::Betting {
+            st.bots_to_bet(Instant::now());
+        }
+        st.changed(&ctl.version);
+        st.id
+    }
+
+    fn open(&self, db: &PgPool, level: &'static Table) -> Arc<TableCtl> {
+        let id = Uuid::now_v7();
+        let (version, _) = watch::channel(0);
+        let ctl = Arc::new(TableCtl {
+            state: Mutex::new(TableState {
+                id,
+                level,
+                seats: Default::default(),
+                phase: Phase::Betting,
+                until: Instant::now() + BETTING,
+                turn: None,
+                dealer: Vec::new(),
+                shoe: Vec::new(),
+                version: 0,
+                empty_since: None,
+                closed: false,
+            }),
+            version,
+        });
+        if let Ok(mut tables) = self.tables.lock() {
+            tables.insert(id, Arc::clone(&ctl));
+        }
+        tokio::spawn(drive(Arc::clone(&ctl), db.clone()));
+        ctl
+    }
+
+    fn close(&self, id: Uuid) {
+        if let Ok(mut tables) = self.tables.lock() {
+            tables.remove(&id);
+        }
+    }
+}
+
+fn random_ms(from: u64, to: u64) -> Duration {
+    let span = u32::try_from(to.saturating_sub(from))
+        .unwrap_or(u32::MAX)
+        .max(1);
+    Duration::from_millis(from + u64::from(random_below(span).unwrap_or(0)))
+}
+
+/// What basic strategy plays with `cards` against the dealer's up card.
+pub fn basic_strategy(cards: &[Card], up: Card) -> Action {
+    let (total, soft) = blackjack::total(cards);
+    let up = (u32::from(up % 13) + 1).min(10);
+    let up = if up == 1 { 11 } else { up };
+    if cards.len() == 2 && !soft && (total == 11 || (total == 10 && up <= 9)) {
+        return Action::Double;
+    }
+    if soft {
+        return if total <= 17 || (total == 18 && up >= 9) {
+            Action::Hit
+        } else {
+            Action::Stand
+        };
+    }
+    match total {
+        0..=11 => Action::Hit,
+        12 => {
+            if (4..=6).contains(&up) {
+                Action::Stand
+            } else {
+                Action::Hit
+            }
+        }
+        13..=16 => {
+            if up <= 6 {
+                Action::Stand
+            } else {
+                Action::Hit
+            }
+        }
+        _ => Action::Stand,
+    }
+}
+
+impl TableState {
+    pub fn people(&self) -> usize {
+        self.seats
+            .iter()
+            .flatten()
+            .filter(|s| matches!(s.sitter, Sitter::Person { .. }))
+            .count()
+    }
+
+    pub fn person_seat(&self, user_id: i64) -> Option<usize> {
+        self.seats.iter().position(|s| {
+            matches!(s, Some(Seat { sitter: Sitter::Person { user_id: u, .. }, .. }) if *u == user_id)
+        })
+    }
+
+    pub fn changed(&mut self, tx: &watch::Sender<u64>) {
+        self.version += 1;
+        tx.send_replace(self.version);
+    }
+
+    fn seat_person(&mut self, user_id: i64, pseudo: &str) {
+        if self.person_seat(user_id).is_some() {
+            return;
+        }
+        let person = Seat {
+            sitter: Sitter::Person {
+                user_id,
+                pseudo: pseudo.to_owned(),
+                seen: Instant::now(),
+                leaving: false,
+            },
+            play: None,
+        };
+        // A free seat, else a bot's (its pretend hand just goes).
+        let index = self.seats.iter().position(Option::is_none).or_else(|| {
+            self.seats.iter().position(|s| {
+                matches!(
+                    s,
+                    Some(Seat {
+                        sitter: Sitter::Bot { .. },
+                        ..
+                    })
+                )
+            })
+        });
+        if let Some(i) = index {
+            if self.turn == Some(i) {
+                self.turn = None;
+                self.until = Instant::now();
+            }
+            self.seats[i] = Some(person);
+        }
+    }
+
+    /// Bots in or out, so that people + bots reach `WITH_BOTS_UNDER`.
+    fn fill_with_bots(&mut self) {
+        let people = self.people();
+        let want = WITH_BOTS_UNDER.saturating_sub(people);
+        let mut bots: Vec<usize> = (0..SEATS)
+            .filter(|&i| {
+                matches!(
+                    self.seats[i],
+                    Some(Seat {
+                        sitter: Sitter::Bot { .. },
+                        ..
+                    })
+                )
+            })
+            .collect();
+        while bots.len() > want {
+            if let Some(i) = bots.pop() {
+                self.seats[i] = None;
+            }
+        }
+        let used: Vec<&str> = self
+            .seats
+            .iter()
+            .flatten()
+            .filter_map(|s| match s.sitter {
+                Sitter::Bot { name, .. } => Some(name),
+                Sitter::Person { .. } => None,
+            })
+            .collect();
+        let mut names: Vec<&'static str> = BOT_NAMES
+            .iter()
+            .copied()
+            .filter(|n| !used.contains(n))
+            .collect();
+        while bots.len() < want {
+            let Some(i) = self.seats.iter().position(Option::is_none) else {
+                break;
+            };
+            let pick = random_below(u32::try_from(names.len()).unwrap_or(1)).unwrap_or(0) as usize;
+            let name = if names.is_empty() {
+                "Bot"
+            } else {
+                names.remove(pick.min(names.len() - 1))
+            };
+            self.seats[i] = Some(Seat {
+                sitter: Sitter::Bot {
+                    name,
+                    bet_at: None,
+                    act_at: None,
+                },
+                play: None,
+            });
+            bots.push(i);
+        }
+    }
+
+    fn start_betting(&mut self, now: Instant) {
+        // People who left or went away get up now that no hand is in play.
+        for seat in &mut self.seats {
+            if let Some(Seat {
+                sitter: Sitter::Person { seen, leaving, .. },
+                ..
+            }) = seat
+                && (*leaving || now.duration_since(*seen) > AWAY)
+            {
+                *seat = None;
+            }
+        }
+        for seat in self.seats.iter_mut().flatten() {
+            seat.play = None;
+        }
+        self.phase = Phase::Betting;
+        self.until = now + BETTING;
+        self.bots_to_bet(now);
+        self.turn = None;
+        self.dealer.clear();
+    }
+
+    /// While bets are open: bots in or out, and a moment to bet for each
+    /// bot that has none.
+    fn bots_to_bet(&mut self, now: Instant) {
+        self.fill_with_bots();
+        for seat in self.seats.iter_mut().flatten() {
+            if let Sitter::Bot { bet_at, act_at, .. } = &mut seat.sitter
+                && seat.play.is_none()
+                && bet_at.is_none_or(|at| at < now)
+            {
+                *bet_at = Some(now + random_ms(1000, 5000));
+                *act_at = None;
+            }
+        }
+    }
+
+    /// Bots still about to bet in this betting phase.
+    fn bots_pending(&self, now: Instant) -> bool {
+        self.seats.iter().flatten().any(|s| {
+            s.play.is_none() && matches!(s.sitter, Sitter::Bot { bet_at: Some(at), .. } if at > now)
+        })
+    }
+
+    fn bot_bet(&self) -> i64 {
+        let min = self.level.min_bet;
+        let max = self.level.max_bet.unwrap_or(min * 20);
+        let steps = [1, 1, 2, 2, 5, 10];
+        let pick = steps[random_below(steps.len() as u32).unwrap_or(0) as usize];
+        (min * pick).min(max)
+    }
+
+    fn draw(&mut self) -> Card {
+        if self.shoe.len() < 20 {
+            self.shoe = blackjack::shoe(self.level.decks).unwrap_or_else(|| (0..52).collect());
+        }
+        self.shoe.pop().unwrap_or(0)
+    }
+
+    fn deal(&mut self, now: Instant) {
+        self.shoe = blackjack::shoe(self.level.decks).unwrap_or_else(|| (0..52).collect());
+        self.dealer.clear();
+        let order: Vec<usize> = (0..SEATS).filter(|&i| self.bet_at(i)).collect();
+        for _ in 0..2 {
+            for &i in &order {
+                let card = self.draw();
+                if let Some(play) = self.seats[i].as_mut().and_then(|s| s.play.as_mut()) {
+                    play.cards.push(card);
+                }
+            }
+            let card = self.draw();
+            self.dealer.push(card);
+        }
+        for &i in &order {
+            if let Some(play) = self.seats[i].as_mut().and_then(|s| s.play.as_mut())
+                && blackjack::total(&play.cards).0 == 21
+            {
+                play.done = true;
+            }
+        }
+        self.phase = Phase::Playing;
+        if blackjack::is_blackjack(&self.dealer) {
+            self.turn = None;
+            self.until = now;
+        } else {
+            self.next_turn(now, None);
+        }
+    }
+
+    fn bet_at(&self, i: usize) -> bool {
+        self.seats[i]
+            .as_ref()
+            .is_some_and(|s| s.play.as_ref().is_some_and(|p| p.bet > 0))
+    }
+
+    /// The next seat after `after` still to play, or the dealer.
+    fn next_turn(&mut self, now: Instant, after: Option<usize>) {
+        let start = after.map_or(0, |a| a + 1);
+        self.turn = (start..SEATS).find(|&i| {
+            self.seats[i]
+                .as_ref()
+                .is_some_and(|s| s.play.as_ref().is_some_and(|p| p.bet > 0 && !p.done))
+        });
+        match self.turn {
+            Some(i) => {
+                let is_bot = matches!(
+                    self.seats[i],
+                    Some(Seat {
+                        sitter: Sitter::Bot { .. },
+                        ..
+                    })
+                );
+                if let Some(Seat {
+                    sitter: Sitter::Bot { act_at, .. },
+                    ..
+                }) = &mut self.seats[i]
+                {
+                    *act_at = Some(now + random_ms(700, 1800));
+                }
+                self.until = now + if is_bot { Duration::from_secs(5) } else { TURN };
+            }
+            None => self.until = now,
+        }
+    }
+
+    /// Plays `action` for the seat whose turn it is. The caller has already
+    /// debited a person's double. `false` if not open.
+    pub fn act(&mut self, seat: usize, action: Action, now: Instant) -> bool {
+        if self.phase != Phase::Playing || self.turn != Some(seat) {
+            return false;
+        }
+        let card = if action == Action::Stand {
+            None
+        } else {
+            Some(self.draw())
+        };
+        let Some(play) = self.seats[seat].as_mut().and_then(|s| s.play.as_mut()) else {
+            return false;
+        };
+        match action {
+            Action::Stand => play.done = true,
+            Action::Hit => {
+                if let Some(c) = card {
+                    play.cards.push(c);
+                }
+                if blackjack::total(&play.cards).0 >= 21 {
+                    play.done = true;
+                }
+            }
+            Action::Double => {
+                if play.cards.len() != 2 || play.doubled {
+                    return false;
+                }
+                if let Some(c) = card {
+                    play.cards.push(c);
+                }
+                play.doubled = true;
+                play.done = true;
+            }
+        }
+        if play.done {
+            self.next_turn(now, Some(seat));
+        }
+        true
+    }
+
+    /// Whether `action` is open to `seat` now.
+    pub fn open_action(&self, seat: usize, action: Action) -> bool {
+        if self.phase != Phase::Playing || self.turn != Some(seat) {
+            return false;
+        }
+        let Some(play) = self.seats[seat].as_ref().and_then(|s| s.play.as_ref()) else {
+            return false;
+        };
+        action != Action::Double || (play.cards.len() == 2 && !play.doubled)
+    }
+
+    /// The dealer draws, every hand is settled. Returns the people's results
+    /// to write: (user, row, stake, payout, outcome, cards, doubled).
+    fn settle(&mut self) -> Vec<Settled> {
+        let anyone_standing = self
+            .seats
+            .iter()
+            .flatten()
+            .filter_map(|s| s.play.as_ref())
+            .any(|p| p.bet > 0 && blackjack::total(&p.cards).0 <= 21);
+        if anyone_standing && !blackjack::is_blackjack(&self.dealer) {
+            while blackjack::total(&self.dealer).0 < 17 {
+                let card = self.draw();
+                self.dealer.push(card);
+            }
+        }
+        let dealer = blackjack::total(&self.dealer).0;
+        let dealer_bj = blackjack::is_blackjack(&self.dealer);
+        let mut out = Vec::new();
+        for seat in self.seats.iter_mut().flatten() {
+            let Some(play) = seat.play.as_mut() else {
+                continue;
+            };
+            if play.bet == 0 {
+                continue;
+            }
+            let player = blackjack::total(&play.cards).0;
+            let natural = blackjack::is_blackjack(&play.cards) && !play.doubled;
+            let outcome = if player > 21 {
+                Outcome::Bust
+            } else if natural && dealer_bj {
+                Outcome::Push
+            } else if natural {
+                Outcome::Blackjack
+            } else if dealer_bj {
+                Outcome::Lose
+            } else if dealer > 21 || player > dealer {
+                Outcome::Win
+            } else if player == dealer {
+                Outcome::Push
+            } else {
+                Outcome::Lose
+            };
+            let stake = if play.doubled { play.bet * 2 } else { play.bet };
+            let payout = match outcome {
+                Outcome::Blackjack => stake + stake * 3 / 2,
+                Outcome::Win => stake * 2,
+                Outcome::Push => stake,
+                Outcome::Lose | Outcome::Bust => 0,
+            };
+            play.outcome = Some(outcome);
+            play.payout = Some(payout);
+            play.done = true;
+            if let (Sitter::Person { user_id, .. }, Some(row)) = (&seat.sitter, play.row) {
+                out.push(Settled {
+                    user_id: *user_id,
+                    row,
+                    payout,
+                    outcome,
+                    state: json!({"player": play.cards, "dealer": self.dealer, "doubled": play.doubled}),
+                });
+            }
+        }
+        self.phase = Phase::Results;
+        self.turn = None;
+        out
+    }
+}
+
+pub struct Settled {
+    pub user_id: i64,
+    pub row: Uuid,
+    pub payout: i64,
+    pub outcome: Outcome,
+    pub state: serde_json::Value,
+}
+
+pub fn outcome_code(o: Outcome) -> &'static str {
+    match o {
+        Outcome::Blackjack => "blackjack",
+        Outcome::Win => "win",
+        Outcome::Push => "push",
+        Outcome::Lose => "lose",
+        Outcome::Bust => "bust",
+    }
+}
+
+async fn write_settled(db: &PgPool, settled: Vec<Settled>) {
+    for s in settled {
+        let result = async {
+            sqlx::query(
+                "UPDATE game.casino_blackjack SET state = $2, outcome = $3, payout = $4, ended_at = now()
+                  WHERE id = $1 AND ended_at IS NULL",
+            )
+            .bind(s.row)
+            .bind(sqlx::types::Json(&s.state))
+            .bind(outcome_code(s.outcome))
+            .bind(i32::try_from(s.payout).unwrap_or(i32::MAX))
+            .execute(db)
+            .await?;
+            movement(
+                db,
+                s.user_id,
+                s.payout,
+                &format!("blackjack:{}:gain", s.row),
+                json!({"game": "blackjack", "hand": s.row.to_string(), "outcome": outcome_code(s.outcome)}),
+            )
+            .await
+        }
+        .await;
+        if let Err(error) = result {
+            tracing::error!(%error, hand = %s.row, "casino: a blackjack hand could not be settled");
+        }
+    }
+}
+
+/// The driver of a table: moves the round along until the table closes.
+async fn drive(ctl: Arc<TableCtl>, db: PgPool) {
+    loop {
+        tokio::time::sleep(TICK).await;
+        let now = Instant::now();
+        let mut st = ctl.state.lock().await;
+        let mut settled = Vec::new();
+
+        // Close a table nobody sits at.
+        if st.people() == 0 {
+            let since = *st.empty_since.get_or_insert(now);
+            if now.duration_since(since) > EMPTY_FOR && st.phase != Phase::Playing {
+                st.closed = true;
+                let id = st.id;
+                st.changed(&ctl.version);
+                drop(st);
+                SALLE.close(id);
+                return;
+            }
+        } else {
+            st.empty_since = None;
+        }
+
+        match st.phase {
+            Phase::Betting => {
+                // The bots' bets, each at its moment.
+                let bet = st.bot_bet();
+                let mut moved = false;
+                for seat in st.seats.iter_mut().flatten() {
+                    if let Sitter::Bot {
+                        bet_at: Some(at), ..
+                    } = seat.sitter
+                        && now >= at
+                        && seat.play.is_none()
+                    {
+                        seat.play = Some(Play {
+                            bet,
+                            ..Play::default()
+                        });
+                        moved = true;
+                    }
+                }
+                if moved {
+                    st.changed(&ctl.version);
+                }
+                let people_bet = st
+                    .seats
+                    .iter()
+                    .flatten()
+                    .filter(|s| matches!(s.sitter, Sitter::Person { .. }) && s.play.is_some())
+                    .count();
+                // Everyone has bet (people, and the bots about to): deal now.
+                let all_people_bet =
+                    people_bet > 0 && people_bet == st.people() && !st.bots_pending(now);
+                if now >= st.until || all_people_bet {
+                    if people_bet > 0 {
+                        // Bots that have not bet yet sit this round out.
+                        st.deal(now);
+                    } else {
+                        // Nobody to play for: bots do not play alone.
+                        st.start_betting(now);
+                    }
+                    st.changed(&ctl.version);
+                }
+            }
+            Phase::Playing => {
+                match st.turn {
+                    Some(i) => {
+                        let bot_move = match &st.seats[i] {
+                            Some(Seat {
+                                sitter:
+                                    Sitter::Bot {
+                                        act_at: Some(at), ..
+                                    },
+                                play: Some(play),
+                            }) if now >= *at => Some(basic_strategy(
+                                &play.cards,
+                                st.dealer.first().copied().unwrap_or(0),
+                            )),
+                            _ => None,
+                        };
+                        if let Some(action) = bot_move {
+                            st.act(i, action, now);
+                            let still = st.turn == Some(i);
+                            if let Some(Seat {
+                                sitter: Sitter::Bot { act_at, .. },
+                                ..
+                            }) = &mut st.seats[i]
+                                && still
+                            {
+                                *act_at = Some(now + random_ms(600, 1400));
+                            }
+                            st.changed(&ctl.version);
+                        } else if now >= st.until {
+                            // Out of time: stand.
+                            st.act(i, Action::Stand, now);
+                            st.changed(&ctl.version);
+                        }
+                    }
+                    None => {
+                        settled = st.settle();
+                        st.until = now + RESULTS;
+                        st.changed(&ctl.version);
+                    }
+                }
+            }
+            Phase::Results => {
+                if now >= st.until {
+                    st.start_betting(now);
+                    st.changed(&ctl.version);
+                }
+            }
+        }
+        drop(st);
+        if !settled.is_empty() {
+            write_settled(&db, settled).await;
+            // The balances changed: readers fetch them again.
+            let mut st = ctl.state.lock().await;
+            st.changed(&ctl.version);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn c(r: u8) -> Card {
+        r - 1
+    }
+
+    #[test]
+    fn basic_strategy_plays_by_the_book() {
+        assert_eq!(basic_strategy(&[c(10), c(6)], c(10)), Action::Hit);
+        assert_eq!(basic_strategy(&[c(10), c(6)], c(5)), Action::Stand);
+        assert_eq!(basic_strategy(&[c(10), c(2)], c(4)), Action::Stand);
+        assert_eq!(basic_strategy(&[c(10), c(2)], c(2)), Action::Hit);
+        assert_eq!(basic_strategy(&[c(6), c(5)], c(10)), Action::Double);
+        assert_eq!(basic_strategy(&[c(1), c(6)], c(7)), Action::Hit);
+        assert_eq!(basic_strategy(&[c(1), c(8)], c(10)), Action::Stand);
+        assert_eq!(basic_strategy(&[c(10), c(9)], c(1)), Action::Stand);
+    }
+
+    fn table() -> TableState {
+        TableState {
+            id: Uuid::nil(),
+            level: &blackjack::TABLES[1],
+            seats: Default::default(),
+            phase: Phase::Betting,
+            until: Instant::now(),
+            turn: None,
+            dealer: Vec::new(),
+            shoe: Vec::new(),
+            version: 0,
+            empty_since: None,
+            closed: false,
+        }
+    }
+
+    #[test]
+    fn bots_fill_up_to_three_and_give_way_to_people() {
+        let mut t = table();
+        t.seat_person(1, "ada");
+        t.fill_with_bots();
+        assert_eq!(t.people(), 1);
+        assert_eq!(t.seats.iter().flatten().count(), 3);
+        t.seat_person(2, "emmy");
+        t.seat_person(3, "alan");
+        t.fill_with_bots();
+        assert_eq!(t.people(), 3);
+        assert_eq!(t.seats.iter().flatten().count(), 3);
+        for u in 4..=5 {
+            t.seat_person(u, "x");
+        }
+        assert_eq!(t.people(), 5);
+    }
+
+    #[test]
+    fn a_round_settles_against_the_dealer() {
+        let mut t = table();
+        t.seat_person(1, "ada");
+        if let Some(s) = t.seats[0].as_mut() {
+            s.play = Some(Play {
+                bet: 10,
+                ..Play::default()
+            });
+        }
+        let now = Instant::now();
+        t.deal(now);
+        assert_eq!(t.dealer.len(), 2);
+        while let Some(i) = t.turn {
+            assert!(t.act(i, Action::Stand, now));
+        }
+        let settled = t.settle();
+        assert_eq!(t.phase, Phase::Results);
+        let play = t.seats[0]
+            .as_ref()
+            .and_then(|s| s.play.as_ref())
+            .cloned()
+            .unwrap_or_default();
+        assert!(play.outcome.is_some());
+        assert!(
+            settled.is_empty(),
+            "no row: nothing to write for a hand without one"
+        );
+    }
+}

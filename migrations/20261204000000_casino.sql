@@ -2,8 +2,9 @@
 -- no table, a spin is settled in one request; both write their stakes and
 -- winnings in site.cerveaux_mouvements (raison 'casino').
 --
--- A hand in play keeps its whole state (the shoe, the cards) here, so that
--- the draws stay on the server. One hand in play per member at most.
+-- One row per person's hand at a table (src/casino/salle.rs): written with
+-- the bet, settled at the end of the round. One hand in play per member at
+-- most; a hand left in play by a stopped API is refunded ('refund').
 
 CREATE TABLE game.casino_blackjack (
     id uuid PRIMARY KEY,
@@ -12,7 +13,7 @@ CREATE TABLE game.casino_blackjack (
     table_slug text NOT NULL,
     bet integer NOT NULL CHECK (bet > 0),
     state jsonb NOT NULL,
-    outcome text CHECK (outcome IN ('blackjack', 'win', 'push', 'lose', 'bust')),
+    outcome text CHECK (outcome IN ('blackjack', 'win', 'push', 'lose', 'bust', 'refund')),
     payout integer,
     created_at timestamptz NOT NULL DEFAULT now(),
     ended_at timestamptz

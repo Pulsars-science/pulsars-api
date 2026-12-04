@@ -21,8 +21,9 @@ spin carries 1 to 40 bets, each at least 1 brain:
 | `dozen` | 1–3 | 1–12, 13–24, 25–36 | 2 to 1 |
 | `column` | 1–3 | n mod 3 = 1, 2, 0 (not 0) | 2 to 1 |
 
-**Blackjack** (`/v1/casino/blackjack`): three tables (`TABLES` in
-`src/casino/blackjack.rs`), same rules, different limits and shoes:
+**Blackjack** (`/v1/casino/blackjack`), several players (`src/casino/salle.rs`).
+Three levels (`TABLES` in `src/casino/blackjack.rs`), same rules, different
+limits and shoes:
 
 | `table` | Bet | Shoe |
 |---|---|---|
@@ -30,13 +31,19 @@ spin carries 1 to 40 bets, each at least 1 brain:
 | `classique` | 10 to 500 | 6 decks |
 | `salon-prive` | 100 and up, no ceiling | 8 decks |
 
-The shoe is shuffled for each hand.
-Hit, stand, or double on the first two cards (stake doubled, one card, then
-the dealer plays). No split, no insurance. The dealer draws to 16 and stands
-on every 17. A natural pays 3 to 2 (rounded down), a win 1 to 1, a tie gives
-the stake back. A natural on either side settles the hand at once. One hand
-in play per member, whatever the table (`game.casino_blackjack`,
-`table_slug`); it is resumed after a reload.
+A table has 5 seats facing one dealer; several tables run at each level,
+in memory. Joining a level seats the player at the fullest table with a seat
+for a person, or opens one. Under 3 people, bots fill seats: basic strategy,
+pretend money, never in the ledger; a bot gives its seat to a person. A table
+with nobody at it closes after 60 s.
+
+A round: bets (15 s, shorter once everyone has bet), the deal (shoe shuffled
+for each round), each seat in turn (20 s for a person, who stands when it runs
+out), the dealer (draws to 16, stands on every 17), payouts, 6 s of results.
+Hit, stand, or double on the first two cards. No split, no insurance. A
+natural pays 3 to 2 (rounded down), a win 1 to 1, a tie gives the stake back.
+A person who has not read the table for 45 s, or has left, gets up at the
+next round.
 
 ## 2. Brains
 
@@ -52,6 +59,11 @@ over the balance is refused with 409 `insufficient_brains`.
 | `blackjack:<hand>:mise` | − the bet |
 | `blackjack:<hand>:double` | − the bet again |
 | `blackjack:<hand>:gain` | + what the hand gives back (stake included); not written when 0 |
+| `blackjack:<hand>:rembourse` | + the stake of a hand the API left in play when it stopped |
+
+A person's hand is a row of `game.casino_blackjack`, written with the bet and
+settled at the end of the round; at the next start the API refunds the rows
+left in play (`outcome = 'refund'`).
 
 ## 3. Endpoints
 
@@ -60,13 +72,19 @@ Game token required (`Authorization: Bearer`), for an account: a guest gets
 
 - `POST /v1/casino/roulette` `{"bets": [{"kind": "red", "amount": 10}, {"kind": "number", "value": 17, "amount": 5}]}`
   → `{id, number, color, bets: [{kind, value?, amount, payout}], staked, won, balance}`.
-- `GET /v1/casino/blackjack` → `{tables: [{slug, min_bet, max_bet, decks}], hand: Hand | null, balance}`.
-- `POST /v1/casino/blackjack` `{"table": "classique", "bet": 20}` → `{hand, balance}`; 422 on
-  `table` (`unknown`) or `bet` (`below_minimum`, `above_maximum`); 409
-  `hand_in_play` while one is in play.
-- `POST /v1/casino/blackjack/{id}` `{"action": "hit" | "stand" | "double"}` → `{hand, balance}`.
+- `GET /v1/casino/blackjack` → `{tables: [{slug, min_bet, max_bet, decks, open_tables, people}], seat: {table_id, table} | null, balance}`.
+- `POST /v1/casino/blackjack/join` `{"table": "classique"}` → `{table_id, table}`.
+- `GET /v1/casino/blackjack/tables/{id}?since=<version>` → the table; with
+  `since`, waits up to 20 s for a newer version (long polling). 404 once the
+  table is closed or the player no longer sits at it.
+- `POST /v1/casino/blackjack/tables/{id}/bet` `{"bet": 20}` → the table; 422
+  `bet` (`not_open`, `below_minimum`, `above_maximum`), 409 `insufficient_brains`.
+- `POST /v1/casino/blackjack/tables/{id}/action` `{"action": "hit" | "stand" | "double"}` → the table.
+- `POST /v1/casino/blackjack/tables/{id}/leave`.
 
-`Hand`: `{id, table, bet, stake, doubled, player: Side, dealer: Side, status:
-"playing" | "ended", outcome: "blackjack" | "win" | "push" | "lose" | "bust" |
-null, payout, actions}`. `Side`: `{cards: [{rank, suit}], total, soft,
-hidden}`; while the hand is in play the dealer shows one card, `hidden: 1`.
+The table: `{id, table, version, phase: "betting" | "playing" | "results",
+remaining_ms, turn, dealer: {cards, hidden, total, soft}, seats: [Seat | null]
+×5, my_seat, actions: ["bet" | "hit" | "stand" | "double"], balance}`. `Seat`:
+`{index, kind: "person" | "bot", name, me, bet, cards: [{rank, suit}], total,
+soft, doubled, done, outcome, payout}`. While cards are being played the
+dealer shows one card (`hidden: 1`).
