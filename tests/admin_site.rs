@@ -509,6 +509,28 @@ async fn a_course_is_created_as_a_draft_and_published_with_lessons() {
     .await
     .unwrap();
 
+    let (status, _) = Call::get(format!("/v1/courses/{key}"))
+        .member(&admin)
+        .send(&env.app)
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let preview = format!("/v1/admin/courses/{key}");
+    let (status, _) = Call::get(&preview).send(&env.app).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let member = env.member().verified().create().await;
+    let (status, _) = Call::get(&preview).member(&member).send(&env.app).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (status, headers, body) = Call::get(&preview).member(&admin).send_full(&env.app).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(headers[header::CACHE_CONTROL], "no-store");
+    assert_eq!(body["data"]["status"], "brouillon");
+    assert_eq!(
+        body["data"]["chapters"][0]["lessons"][0]["content_md"],
+        "Du texte."
+    );
+
     let (status, body) = Call::post(format!("/v1/admin/courses/{key}/publish"))
         .member(&admin)
         .send(&env.app)
