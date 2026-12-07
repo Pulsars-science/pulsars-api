@@ -372,7 +372,10 @@ pub fn router(state: AppState) -> Router {
             "/v1/admin/courses",
             get(admin::courses::list).post(admin::courses::create),
         )
-        .route("/v1/admin/courses/{slug}", delete(admin::courses::delete))
+        .route(
+            "/v1/admin/courses/{slug}",
+            get(admin::courses::preview).delete(admin::courses::delete),
+        )
         .route(
             "/v1/admin/courses/{slug}/publish",
             post(admin::courses::publish),
