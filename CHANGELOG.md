@@ -18,6 +18,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Mandarin: the HSK 1 to 6 vocabulary (4993 words) in 200 levels of about
   25 words, with pinyin and French and English meanings.
 - English: a review level, « Les 3000 mots », with every word at once.
+- `GET /v1/admin/courses/{slug}`: the original content of a course for an
+  admin, drafts included (chapters, lessons, exercises with solutions).
 
 ### Changed
 

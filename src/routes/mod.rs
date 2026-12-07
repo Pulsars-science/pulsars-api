@@ -4,6 +4,7 @@ pub mod account;
 pub mod admin;
 pub mod auth;
 pub mod billing;
+pub mod casino;
 pub mod corrections;
 pub mod courses;
 pub mod cursor;
@@ -157,6 +158,34 @@ pub fn router(state: AppState) -> Router {
     let authenticated = Router::new()
         .route("/v1/me", get(me::me).options(preflight))
         .route("/v1/game/me", get(game::me).options(preflight))
+        .route(
+            "/v1/casino/roulette",
+            post(casino::roulette).options(preflight),
+        )
+        .route(
+            "/v1/casino/blackjack",
+            get(casino::blackjack_lobby).options(preflight),
+        )
+        .route(
+            "/v1/casino/blackjack/join",
+            post(casino::blackjack_join).options(preflight),
+        )
+        .route(
+            "/v1/casino/blackjack/tables/{id}",
+            get(casino::blackjack_view).options(preflight),
+        )
+        .route(
+            "/v1/casino/blackjack/tables/{id}/bet",
+            post(casino::blackjack_bet).options(preflight),
+        )
+        .route(
+            "/v1/casino/blackjack/tables/{id}/action",
+            post(casino::blackjack_action).options(preflight),
+        )
+        .route(
+            "/v1/casino/blackjack/tables/{id}/leave",
+            post(casino::blackjack_leave).options(preflight),
+        )
         .route(
             "/v1/game/admin/stats",
             get(game::admin_stats).options(preflight),
@@ -372,7 +401,10 @@ pub fn router(state: AppState) -> Router {
             "/v1/admin/courses",
             get(admin::courses::list).post(admin::courses::create),
         )
-        .route("/v1/admin/courses/{slug}", delete(admin::courses::delete))
+        .route(
+            "/v1/admin/courses/{slug}",
+            get(admin::courses::preview).delete(admin::courses::delete),
+        )
         .route(
             "/v1/admin/courses/{slug}/publish",
             post(admin::courses::publish),

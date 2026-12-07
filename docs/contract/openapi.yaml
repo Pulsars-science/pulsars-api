@@ -3802,6 +3802,22 @@ paths:
         '403': { $ref: '#/components/responses/AdminOnly' }
         '422': { $ref: '#/components/responses/InvalidFields' }
   /v1/admin/courses/{slug}:
+    get:
+      tags: [admin]
+      operationId: previewAdminCourse
+      summary: Reads a course in French for review, regardless of publication status
+      parameters:
+        - $ref: '#/components/parameters/SessionToken'
+        - $ref: '#/components/parameters/AdminSlug'
+      responses:
+        '200':
+          description: Course with its lessons, exercises and solutions. Cache-Control is no-store.
+          content:
+            application/json:
+              schema: { type: object, required: [data], properties: { data: { $ref: '#/components/schemas/AdminCoursePreview' } } }
+        '401': { $ref: '#/components/responses/SessionInvalid' }
+        '403': { $ref: '#/components/responses/AdminOnly' }
+        '404': { $ref: '#/components/responses/NotFound' }
     delete:
       tags: [admin]
       operationId: deleteAdminCourse
@@ -7328,6 +7344,44 @@ components:
         title: { type: string, minLength: 5, maxLength: 150 }
         lead: { type: [string, 'null'], maxLength: 500 }
         content_md: { type: string, minLength: 20, maxLength: 20000 }
+    AdminCoursePreview:
+      type: object
+      required: [title, description, theme, status, chapters]
+      properties:
+        title: { type: string }
+        description: { type: string }
+        theme: { type: string }
+        status: { type: string, enum: [brouillon, publie, archive] }
+        chapters:
+          type: array
+          items:
+            type: object
+            required: [id, title, lessons, exercises]
+            properties:
+              id: { type: integer, format: int64 }
+              title: { type: string }
+              lessons:
+                type: array
+                items:
+                  type: object
+                  required: [id, title, content_md]
+                  properties:
+                    id: { type: integer, format: int64 }
+                    title: { type: string }
+                    content_md: { type: string }
+              exercises:
+                type: array
+                items:
+                  type: object
+                  required: [id, title, kind, question_md, solution_md, data]
+                  properties:
+                    id: { type: integer, format: int64 }
+                    title: { type: string }
+                    kind: { type: string }
+                    question_md: { type: string }
+                    solution_md: { type: [string, 'null'] }
+                    data:
+                      description: Exercise data and answers in the format stored for its kind.
     AdminCourse:
       type: object
       properties:
