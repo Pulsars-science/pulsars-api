@@ -6,8 +6,21 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-07
+
+### Upgrading
+
+- Run `pulsars-api migrate` before restarting the service: the English
+  grammar and vocabulary, the HSK vocabulary and the casino table are
+  migrations. The content migrations change nothing where the same SQL was
+  already loaded by hand.
+
 ### Added
 
+- The casino (`docs/contract/casino.md`): European roulette
+  (`POST /v1/casino/roulette`) and multiplayer blackjack tables with bots
+  (`/v1/casino/blackjack…`), played with brains. Table
+  `game.casino_blackjack`.
 - English in the languages section. Grammar first: tables
   `langues.topics` and `langues.topic_exercises`, the topic « On ou in ? »
   (a lesson in ten sections and 200 sentences to fill in, explained in
@@ -27,6 +40,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   not count its words twice.
 - English: distinct French meanings for 22 near-synonyms (huge / enormous,
   town / city…), so that no two words of a level share one.
+
+### Security
+
+- Updated lettre (SMTP command injection, STARTTLS response injection),
+  serde_json and curve25519-dalek, which had security advisories.
 
 ## [0.7.1] - 2026-11-21
 
@@ -574,7 +592,8 @@ archive's `sql/`), `pg_hba.conf` and `/etc/pulsars-api/migrate.env`, then
 - `GET /healthz` answers 503 (`down`) until Laravel's JWKS has been loaded
   once.
 
-[Unreleased]: https://github.com/Pulsars-science/pulsars-api/compare/v0.7.1...HEAD
+[Unreleased]: https://github.com/Pulsars-science/pulsars-api/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/Pulsars-science/pulsars-api/compare/v0.7.1...v0.8.0
 [0.7.1]: https://github.com/Pulsars-science/pulsars-api/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/Pulsars-science/pulsars-api/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/Pulsars-science/pulsars-api/compare/v0.5.0...v0.6.0
