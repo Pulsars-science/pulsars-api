@@ -7,6 +7,7 @@ use axum::extract::{OriginalUri, Path, RawQuery, State};
 use axum::response::Response;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use super::{
     Fields, Listing, conflict, created, not_found, offset, ok, page, refused, unique_slug,
@@ -246,6 +247,47 @@ pub async fn create(
     .fetch_one(&state.db)
     .await?;
     Ok(created(find(&state, id, uri.path()).await?))
+}
+
+/// `GET /v1/admin/courses/{slug}`: the original content, including drafts.
+pub async fn preview(
+    State(state): State<AppState>,
+    _admin: AdminMember,
+    Path(slug): Path<String>,
+    OriginalUri(uri): OriginalUri,
+) -> Result<Response, ApiError> {
+    let course = sqlx::query_scalar::<_, Value>(
+        "SELECT jsonb_build_object(
+            'title', c.titre, 'description', c.description, 'theme', c.theme, 'status', c.statut,
+            'chapters', COALESCE((
+                SELECT jsonb_agg(jsonb_build_object(
+                    'id', ch.id, 'title', ch.titre,
+                    'lessons', COALESCE((
+                        SELECT jsonb_agg(jsonb_build_object(
+                            'id', l.id, 'title', l.titre, 'content_md', l.contenu_md
+                        ) ORDER BY l.ordre, l.id)
+                        FROM contenu.lessons l WHERE l.chapter_id = ch.id
+                    ), '[]'::jsonb),
+                    'exercises', COALESCE((
+                        SELECT jsonb_agg(jsonb_build_object(
+                            'id', e.id, 'title', e.titre, 'kind', e.type,
+                            'question_md', e.question_md, 'solution_md', e.solution_md, 'data', e.donnees
+                        ) ORDER BY e.ordre, e.id)
+                        FROM contenu.exercises e WHERE e.chapter_id = ch.id
+                    ), '[]'::jsonb)
+                ) ORDER BY ch.ordre, ch.id)
+                FROM contenu.chapters ch WHERE ch.course_id = c.id
+            ), '[]'::jsonb)
+        ) FROM contenu.courses c WHERE c.slug = $1",
+    )
+    .bind(&slug)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(|| ApiError::NotFound {
+        detail: format!("No course has the slug '{slug}'."),
+        instance: Some(uri.path().to_owned()),
+    })?;
+    Ok(ok(course))
 }
 
 /// `POST /v1/admin/courses/{slug}/publish`: 422 `no_lessons` for a course
