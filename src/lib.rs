@@ -5,6 +5,7 @@
 //! does and the rules it follows.
 
 pub mod auth;
+pub mod casino;
 pub mod cli;
 pub mod config;
 pub mod content;

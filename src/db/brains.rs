@@ -147,6 +147,31 @@ pub async fn credit_match(
     Ok(Some(total))
 }
 
+/// Locks the member's row and returns their balance, for a spend in the
+/// same transaction (the casino's stakes): two spends of one member wait
+/// for each other, so the balance never goes below zero. `None` when the
+/// account no longer exists.
+pub async fn lock_balance(
+    conn: &mut PgConnection,
+    user_id: i64,
+) -> Result<Option<i64>, sqlx::Error> {
+    let exists: Option<i64> =
+        sqlx::query_scalar("SELECT id FROM site.users WHERE id = $1 FOR UPDATE")
+            .bind(user_id)
+            .fetch_optional(&mut *conn)
+            .await?;
+    if exists.is_none() {
+        return Ok(None);
+    }
+    let balance: i64 = sqlx::query_scalar(
+        "SELECT coalesce(sum(montant), 0)::bigint FROM site.cerveaux_mouvements WHERE user_id = $1",
+    )
+    .bind(user_id)
+    .fetch_one(&mut *conn)
+    .await?;
+    Ok(Some(balance))
+}
+
 /// The reward of one line of a closed season, key
 /// `saison:<YYYY-MM>:<subject>`. A deleted account is skipped (0).
 pub async fn credit_season(

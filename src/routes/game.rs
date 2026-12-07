@@ -128,7 +128,7 @@ pub(crate) async fn leaderboard_body(
     })
 }
 
-fn avatar_url(path: Option<String>, storage: &str) -> Option<String> {
+pub(crate) fn avatar_url(path: Option<String>, storage: &str) -> Option<String> {
     path.filter(|p| !p.is_empty())
         .map(|p| format!("{storage}/{}", encode(p.trim_start_matches('/'), true)))
 }
