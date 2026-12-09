@@ -104,10 +104,10 @@ The front end calls it with `fetch(url, { method: "POST", credentials:
   `.pulsars.science` when the member logs in (`auth-sessions.md`), or
   `Pulsars-Session` from a server. Missing, unknown, expired or revoked:
   `401 session-invalid`.
-- **Who**: e-mail verified and onboarding done (as the old site's `['auth',
-  'onboarding', 'verified']` group), else `403` (`Your email address is not
-  verified.`, `Onboarding required.`). 30 tokens per minute per member,
-  else `429 rate-limited` with `Retry-After`.
+- **Who**: e-mail verified, else `403` (`Your email address is not
+  verified.`). The welcome questions are not required: the site asks them,
+  and a member who skipped them still plays. 30 tokens per minute per
+  member, else `429 rate-limited` with `Retry-After`.
 - **Without a signing key** (development only: production refuses to start
   without `JWT_SIGNING_KEY_FILE` and `JWT_SIGNING_KID`): `503
   token-unavailable`.
