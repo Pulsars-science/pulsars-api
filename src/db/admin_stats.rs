@@ -731,7 +731,7 @@ pub async fn latest_signups(pool: &PgPool) -> Result<Vec<LatestSignup>, sqlx::Er
         .map(|(pseudo, verified, at)| LatestSignup {
             pseudo,
             verified,
-            date: at.map(crate::routes::courses::timestamp),
+            date: at.map(crate::time::timestamp),
         })
         .collect())
 }
