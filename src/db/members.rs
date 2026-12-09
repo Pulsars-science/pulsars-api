@@ -78,6 +78,7 @@ pub struct Profile {
     pub id: i64,
     pub pseudo: String,
     pub avatar_path: Option<String>,
+    pub banner_path: Option<String>,
     pub bio: Option<String>,
     pub member_since: Option<DateTime<Utc>>,
     pub school_level: Option<String>,
@@ -94,7 +95,7 @@ pub struct Profile {
 /// binding), or `None`.
 pub async fn find_by_pseudo(pool: &PgPool, pseudo: &str) -> Result<Option<Profile>, sqlx::Error> {
     sqlx::query_as(
-        "SELECT u.id, u.pseudo, u.avatar AS avatar_path, u.bio,
+        "SELECT u.id, u.pseudo, u.avatar AS avatar_path, u.banner AS banner_path, u.bio,
                 u.created_at AT TIME ZONE 'UTC' AS member_since,
                 u.niveau_scolaire AS school_level, u.classe AS class,
                 u.cerveaux_publics AS brains_public,

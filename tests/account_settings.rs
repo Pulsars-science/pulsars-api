@@ -268,6 +268,88 @@ async fn an_avatar_is_stored_in_the_database_and_served_publicly() {
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
+/// The banner of the public profile: stored and served as the avatar is, and
+/// shown by the member's public profile.
+#[tokio::test]
+async fn a_banner_is_stored_and_shown_on_the_public_profile() {
+    let Some(env) = Env::new().await else { return };
+    let ada = env.member().verified().create().await;
+    let profile = format!("/v1/members/{}", ada.pseudo);
+    let (_, body) = Call::get(&profile).send(&env.app).await;
+    assert_eq!(body["data"]["banner_url"], json!(null), "{body}");
+
+    let (status, body) = Call::put("/v1/me/banner")
+        .member(&ada)
+        .multipart(vec![Part::file("banner", "ciel.png", &png(1200, 300))])
+        .send(&env.app)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let url = body["data"]["banner_url"].as_str().unwrap().to_owned();
+    let path = url.split("/storage/").nth(1).unwrap().to_owned();
+    assert!(
+        path.starts_with("banners/") && path.ends_with(".png"),
+        "{path}"
+    );
+    let (status, headers, _) = Call::get(format!("/v1/storage/{path}"))
+        .send_full(&env.app)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers["content-type"], "image/png");
+
+    // Anyone reads it on the public profile; the member, on their own.
+    let (_, body) = Call::get(&profile).send(&env.app).await;
+    assert_eq!(body["data"]["banner_url"], json!(url), "{body}");
+    let (_, body) = Call::get("/v1/me/profile")
+        .member(&ada)
+        .send(&env.app)
+        .await;
+    assert_eq!(body["data"]["banner_url"], json!(url), "{body}");
+    // The avatar is another image: untouched.
+    assert_eq!(body["data"]["avatar_url"], json!(null));
+
+    // The rules of the avatar, under the field `banner`.
+    let (status, body) = Call::put("/v1/me/banner")
+        .member(&ada)
+        .multipart(vec![Part::file(
+            "banner",
+            "x.png",
+            b"<svg onload=alert(1)>",
+        )])
+        .send(&env.app)
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        codes(&body)[0],
+        ("banner".to_owned(), "invalid_image".to_owned())
+    );
+    let (status, _) = Call::put("/v1/me/banner").send(&env.app).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // A new one replaces the old file; removing it deletes the file.
+    let (_, body) = Call::put("/v1/me/banner")
+        .member(&ada)
+        .multipart(vec![Part::file("banner", "mer.png", &png(800, 200))])
+        .send(&env.app)
+        .await;
+    let second = body["data"]["banner_url"].as_str().unwrap().to_owned();
+    let second = second.split("/storage/").nth(1).unwrap().to_owned();
+    let (status, _) = Call::get(format!("/v1/storage/{path}"))
+        .send(&env.app)
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = Call::delete("/v1/me/banner")
+        .member(&ada)
+        .send(&env.app)
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _) = Call::get(format!("/v1/storage/{second}"))
+        .send(&env.app)
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (_, body) = Call::get(&profile).send(&env.app).await;
+    assert_eq!(body["data"]["banner_url"], json!(null));
+}
+
 #[tokio::test]
 async fn the_forms_list_the_subject_roles() {
     let Some(env) = Env::new().await else { return };

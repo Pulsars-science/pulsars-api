@@ -4748,6 +4748,7 @@ paths:
                   email: ada@example.org
                   bio: Mathématiques et café.
                   avatar_url: null
+                  banner_url: null
                   goals: [curiosite]
                   school_level: lycee
                   class: Terminale
@@ -4886,6 +4887,52 @@ paths:
       tags: [profile]
       operationId: deleteAvatar
       summary: Remove the avatar
+      parameters:
+        - $ref: '#/components/parameters/SessionToken'
+      responses:
+        '204': { description: Removed. }
+        '401': { $ref: '#/components/responses/SessionInvalid' }
+
+  /v1/me/banner:
+    put:
+      tags: [profile]
+      operationId: putBanner
+      summary: Upload the banner of the public profile
+      description: |
+        The wide image at the top of the member's public profile
+        (`banner_url` of `GET /v1/members/{pseudo}` and of the profile).
+        `multipart/form-data`, field `banner`, under the rules of the avatar:
+        a JPEG, PNG, WebP or GIF recognised by its content, at most 4 MiB and
+        6000 px a side. Stored in `contenu.fichiers` (disk `public`,
+        `banners/<random>.<ext>`), the previous one deleted. Codes:
+        `required`, `too_large`, `invalid_image`, `too_large_dimensions`.
+        Verified members.
+      parameters:
+        - $ref: '#/components/parameters/SessionToken'
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [banner]
+              properties:
+                banner: { type: string, format: binary }
+      responses:
+        '200':
+          description: Saved
+          content:
+            application/json:
+              example:
+                data: { banner_url: 'https://pulsars.science/storage/banners/Xq3….png' }
+        '401': { $ref: '#/components/responses/SessionInvalid' }
+        '413': { description: Body over 21 MiB. }
+        '415': { description: Not `multipart/form-data`. }
+        '422': { $ref: '#/components/responses/InvalidFields' }
+    delete:
+      tags: [profile]
+      operationId: deleteBanner
+      summary: Remove the banner
       parameters:
         - $ref: '#/components/parameters/SessionToken'
       responses:
@@ -6912,8 +6959,9 @@ components:
       allOf:
         - $ref: '#/components/schemas/MemberSummary'
         - type: object
-          required: [school_level, class, member_since, question_count, answer_count, profile_url, xp, brains, friendship, following]
+          required: [banner_url, school_level, class, member_since, question_count, answer_count, profile_url, xp, brains, friendship, following]
           properties:
+            banner_url: { type: [string, 'null'], format: uri, description: The wide image at the top of the profile (`PUT /v1/me/banner`). }
             school_level: { type: [string, 'null'] }
             class: { type: [string, 'null'] }
             member_since: { type: [string, 'null'], format: date-time }

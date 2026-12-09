@@ -40,7 +40,7 @@ The journal's tables are purged daily by the API past their retention:
 Files are rows too: `contenu.fichiers` holds every stored file as `bytea`,
 on one of two "disks" (`disque`): `local` (statement and correction PDFs,
 hosted resources, proposed resources: served only by the routes that check
-who may read them) and `public` (avatars, suggestion images: served by
+who may read them) and `public` (avatars, profile banners, suggestion images: served by
 `GET /v1/storage/{path}`).
 
 ## 2. Roles: who writes what

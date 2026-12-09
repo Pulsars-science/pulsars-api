@@ -6,6 +6,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Upgrading
+
+- Run `pulsars-api migrate` before restarting the service: column
+  `site.users.banner`.
+
+### Added
+
+- `PUT` / `DELETE /v1/me/banner`: the wide image at the top of a member's
+  public profile, under the rules of the avatar (field `banner`, at most
+  4 MiB and 6000 px a side, stored under `banners/`). `banner_url` in
+  `GET /v1/members/{pseudo}` and `GET /v1/me/profile`.
+
 ## [0.9.1] - 2026-12-09
 
 ### Changed
