@@ -62,6 +62,8 @@ pub struct Summary {
 pub struct Profile {
     #[serde(flatten)]
     pub summary: Summary,
+    /// The wide image at the top of the profile, when the member set one.
+    pub banner_url: Option<String>,
     pub school_level: Option<String>,
     pub class: Option<String>,
     pub member_since: Option<String>,
@@ -292,6 +294,7 @@ pub async fn show(
                 pseudo: profile.pseudo,
                 bio: profile.bio,
             },
+            banner_url: avatar_url(storage, profile.banner_path),
             school_level: profile.school_level,
             class: profile.class,
             member_since: timestamp(profile.member_since),
