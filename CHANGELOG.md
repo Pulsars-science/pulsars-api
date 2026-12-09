@@ -8,8 +8,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Upgrading
 
-- Run `pulsars-api migrate` before restarting the service: table
-  `site.http_errors`.
+- Run `pulsars-api migrate` before restarting the service: tables
+  `site.http_errors` and `site.http_routes`.
 
 ### Added
 
@@ -18,6 +18,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   day and by hour of the day, with the time and the path of the last one.
   Kept in `site.http_errors`, written every minute with the daily counts;
   errors answered before this release were only counted.
+- `GET /v1/admin/stats`: `http.routes`, the traffic of each route over the
+  period: requests, 5xx among them, mean and longest latency. Kept by day in
+  `site.http_routes`.
 
 ## [0.8.0] - 2026-12-07
 

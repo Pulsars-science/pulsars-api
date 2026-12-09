@@ -39,7 +39,7 @@ pub async fn trace_context(mut request: Request, next: Next) -> Response {
 /// Counts requests and records their latency, labelled by route template
 /// (never the raw path, which would explode the label cardinality); also
 /// into the day by day counts of the dashboard ([`crate::http_daily`]), with
-/// where each 5xx response came from.
+/// the traffic of each route and where each 5xx response came from.
 pub async fn record_metrics(
     State(daily): State<HttpDaily>,
     request: Request,
@@ -60,6 +60,7 @@ pub async fn record_metrics(
     if http_daily::counted(&route, response.status()) {
         daily.record(response.status(), elapsed);
         daily.record_error(&method, &route, &path, response.status());
+        daily.record_route(&method, &route, response.status(), elapsed);
     }
     let status = response.status().as_u16().to_string();
     metrics::counter!(names::HTTP_REQUESTS_TOTAL,

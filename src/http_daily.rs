@@ -12,6 +12,9 @@
 //! - [`HttpDaily::record_error`] keeps where a 5xx response came from
 //!   (`site.http_errors`): by UTC hour, method, route template and status,
 //!   with the time and the path of the last one. The same flush writes it.
+//! - [`HttpDaily::record_route`] keeps the traffic of each route
+//!   (`site.http_routes`): by UTC day, method and route template, how many
+//!   requests, how many 5xx, and the total and longest latency.
 //! - [`p95`] reads a percentile back from summed buckets.
 //!
 //! WebSocket upgrades, `/metrics` and the health check are not counted
@@ -85,10 +88,40 @@ pub struct ErrorCount {
     pub last_path: String,
 }
 
+/// Which requests are counted together: one row of `site.http_routes`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct RouteKey {
+    pub day: NaiveDate,
+    pub method: String,
+    /// The route template, or `unmatched`.
+    pub route: String,
+}
+
+/// The requests of a [`RouteKey`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RouteCount {
+    pub requests: i64,
+    pub errors_5xx: i64,
+    /// The sum of the latencies, in microseconds.
+    pub total_us: i64,
+    /// The longest latency, in microseconds.
+    pub max_us: i64,
+}
+
+impl RouteCount {
+    fn add(&mut self, other: &RouteCount) {
+        self.requests += other.requests;
+        self.errors_5xx += other.errors_5xx;
+        self.total_us = self.total_us.saturating_add(other.total_us);
+        self.max_us = self.max_us.max(other.max_us);
+    }
+}
+
 #[derive(Debug, Default)]
 struct Pending {
     days: HashMap<NaiveDate, Day>,
     errors: HashMap<ErrorKey, ErrorCount>,
+    routes: HashMap<RouteKey, RouteCount>,
 }
 
 /// The accumulator, shared by every request of the process.
@@ -170,6 +203,38 @@ impl HttpDaily {
         }
     }
 
+    /// Counts a request to a route, answered today (UTC).
+    pub fn record_route(&self, method: &str, route: &str, status: StatusCode, latency: Duration) {
+        self.record_route_on(Utc::now().date_naive(), method, route, status, latency);
+    }
+
+    pub fn record_route_on(
+        &self,
+        day: NaiveDate,
+        method: &str,
+        route: &str,
+        status: StatusCode,
+        latency: Duration,
+    ) {
+        let us = i64::try_from(latency.as_micros()).unwrap_or(i64::MAX);
+        let key = RouteKey {
+            day,
+            method: method.to_owned(),
+            route: route.to_owned(),
+        };
+        self.lock().routes.entry(key).or_default().add(&RouteCount {
+            requests: 1,
+            errors_5xx: i64::from(status.is_server_error()),
+            total_us: us,
+            max_us: us,
+        });
+    }
+
+    /// The requests by route waiting to be flushed.
+    pub fn pending_routes(&self) -> HashMap<RouteKey, RouteCount> {
+        self.lock().routes.clone()
+    }
+
     /// What is waiting to be flushed.
     pub fn pending(&self) -> HashMap<NaiveDate, Day> {
         self.lock().days.clone()
@@ -180,13 +245,13 @@ impl HttpDaily {
         self.lock().errors.clone()
     }
 
-    /// Adds what was counted since the last flush to `site.http_daily` and
-    /// `site.http_errors`, in one transaction. On failure the counts go back
+    /// Adds what was counted since the last flush to `site.http_daily`,
+    /// `site.http_errors` and `site.http_routes`, in one transaction. On failure the counts go back
     /// into the accumulator (with what was counted meanwhile), for the next
     /// flush.
     pub async fn flush(&self, pool: &PgPool) -> Result<(), sqlx::Error> {
         let taken = std::mem::take(&mut *self.lock());
-        if taken.days.is_empty() && taken.errors.is_empty() {
+        if taken.days.is_empty() && taken.errors.is_empty() && taken.routes.is_empty() {
             return Ok(());
         }
         let written = write(pool, &taken).await;
@@ -194,6 +259,9 @@ impl HttpDaily {
             let mut pending = self.lock();
             for (day, counts) in &taken.days {
                 pending.days.entry(*day).or_default().add(counts);
+            }
+            for (key, counts) in &taken.routes {
+                pending.routes.entry(key.clone()).or_default().add(counts);
             }
             for (key, theirs) in taken.errors {
                 match pending.errors.entry(key) {
@@ -267,6 +335,26 @@ async fn write(pool: &PgPool, pending: &Pending) -> Result<(), sqlx::Error> {
         .bind(error.count)
         .bind(error.last_at)
         .bind(&error.last_path)
+        .execute(&mut *tx)
+        .await?;
+    }
+    for (key, counts) in &pending.routes {
+        sqlx::query(
+            "INSERT INTO site.http_routes AS r (day, method, route, requests, errors_5xx, total_us, max_us)
+             VALUES ($1, $2, $3, $4, $5, $6, $7)
+             ON CONFLICT (day, method, route) DO UPDATE
+                SET requests = r.requests + EXCLUDED.requests,
+                    errors_5xx = r.errors_5xx + EXCLUDED.errors_5xx,
+                    total_us = r.total_us + EXCLUDED.total_us,
+                    max_us = greatest(r.max_us, EXCLUDED.max_us)",
+        )
+        .bind(key.day)
+        .bind(&key.method)
+        .bind(&key.route)
+        .bind(counts.requests)
+        .bind(counts.errors_5xx)
+        .bind(counts.total_us)
+        .bind(counts.max_us)
         .execute(&mut *tx)
         .await?;
     }
@@ -418,6 +506,38 @@ mod tests {
         assert_eq!(eight.last_path, "/v1/courses/b");
         assert_eq!(errors[&key(9, 503)].count, 1);
         assert_eq!(errors[&key(9, 502)].last_path, "/v1/courses/d");
+    }
+
+    #[test]
+    fn routes_add_up_by_day_and_method() {
+        let daily = HttpDaily::default();
+        let day = NaiveDate::from_ymd_opt(2026, 12, 9).unwrap();
+        let ok = StatusCode::OK;
+        daily.record_route_on(day, "GET", "/v1/courses", ok, Duration::from_millis(4));
+        daily.record_route_on(
+            day,
+            "GET",
+            "/v1/courses",
+            StatusCode::BAD_GATEWAY,
+            Duration::from_millis(10),
+        );
+        daily.record_route_on(day, "POST", "/v1/courses", ok, Duration::from_millis(1));
+        let routes = daily.pending_routes();
+        assert_eq!(routes.len(), 2);
+        let key = RouteKey {
+            day,
+            method: "GET".to_owned(),
+            route: "/v1/courses".to_owned(),
+        };
+        assert_eq!(
+            routes[&key],
+            RouteCount {
+                requests: 2,
+                errors_5xx: 1,
+                total_us: 14_000,
+                max_us: 10_000
+            }
+        );
     }
 
     #[test]

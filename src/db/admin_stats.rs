@@ -828,6 +828,59 @@ pub struct Http {
     /// [`HTTP_ERRORS_MAX`]. Recorded since `site.http_errors` exists: their
     /// counts may add up to less than `errors_5xx`.
     pub errors: Vec<HttpError>,
+    /// The traffic of each route over the period, most requested first; at
+    /// most [`HTTP_ROUTES_MAX`]. Recorded since `site.http_routes` exists.
+    pub routes: Vec<HttpRoute>,
+}
+
+/// How many routes the dashboard lists.
+pub const HTTP_ROUTES_MAX: i64 = 60;
+
+/// The requests of a method and a route template over the period, from
+/// `site.http_routes`.
+#[derive(Debug, Serialize, PartialEq)]
+pub struct HttpRoute {
+    pub method: String,
+    pub route: String,
+    pub requests: i64,
+    pub errors_5xx: i64,
+    /// The mean latency, in milliseconds.
+    pub avg_ms: f64,
+    /// The longest latency, in milliseconds.
+    pub max_ms: f64,
+}
+
+async fn http_routes(pool: &PgPool, bounds: &Bounds) -> Result<Vec<HttpRoute>, sqlx::Error> {
+    let rows: Vec<(String, String, i64, i64, i64, i64)> = sqlx::query_as(
+        "SELECT method, route, sum(requests)::bigint, sum(errors_5xx)::bigint,
+                sum(total_us)::bigint, max(max_us)
+           FROM site.http_routes
+          WHERE day >= $1 AND day <= $2
+          GROUP BY method, route
+         HAVING sum(requests) > 0
+          ORDER BY sum(requests) DESC, route, method
+          LIMIT $3",
+    )
+    .bind(bounds.start)
+    .bind(bounds.today)
+    .bind(HTTP_ROUTES_MAX)
+    .fetch_all(pool)
+    .await?;
+    // Tenths of a millisecond are enough to read.
+    let ms = |us: f64| (us / 100.0).round() / 10.0;
+    Ok(rows
+        .into_iter()
+        .map(
+            |(method, route, requests, errors_5xx, total_us, max_us)| HttpRoute {
+                method,
+                route,
+                requests,
+                errors_5xx,
+                avg_ms: ms(total_us as f64 / requests as f64),
+                max_ms: ms(max_us as f64),
+            },
+        )
+        .collect())
 }
 
 /// How many origins of 5xx responses the dashboard lists.
@@ -961,6 +1014,7 @@ pub async fn http(pool: &PgPool, bounds: &Bounds) -> Result<Http, sqlx::Error> {
         errors_5xx: bounds.series(&errors),
         p95_ms,
         errors: http_errors(pool, bounds).await?,
+        routes: http_routes(pool, bounds).await?,
     })
 }
 

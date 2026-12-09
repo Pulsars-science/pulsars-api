@@ -15,3 +15,17 @@ CREATE TABLE site.http_errors (
     last_path text NOT NULL,
     PRIMARY KEY (hour, method, route, status)
 );
+
+-- The traffic of each route (`http.routes`): by UTC day, method and route
+-- template, how many requests, how many 5xx among them, and the total and
+-- the longest latency in microseconds. Written the same way.
+CREATE TABLE site.http_routes (
+    day date NOT NULL,
+    method text NOT NULL,
+    route text NOT NULL,
+    requests bigint NOT NULL CHECK (requests >= 0),
+    errors_5xx bigint NOT NULL CHECK (errors_5xx >= 0),
+    total_us bigint NOT NULL CHECK (total_us >= 0),
+    max_us bigint NOT NULL CHECK (max_us >= 0),
+    PRIMARY KEY (day, method, route)
+);
