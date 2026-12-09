@@ -870,7 +870,29 @@ async fn game_tokens_are_refused_to_other_sites_and_unfinished_accounts() {
     let fresh_cookie = format!("pulsars_auth={fresh}");
     let (status, _, body) = ask_token(&env.app, "POST", &browser(&fresh_cookie)).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
-    assert_eq!(body["detail"], "Onboarding required.");
+    assert_eq!(body["detail"], "Your email address is not verified.");
+}
+
+/// The welcome questions are asked by the site: the games and the languages
+/// section do not show a member who skipped them as signed out.
+#[tokio::test]
+async fn a_verified_member_gets_a_game_token_before_the_welcome_questions() {
+    let Some(env) = token_env().await else { return };
+    let (pseudo, _, _, session) = sign_up(&env.app).await;
+    let id = id_of(&env, &pseudo).await;
+    let owner = sqlx::PgPool::connect(&owner_url(&env.database_url))
+        .await
+        .unwrap();
+    sqlx::query("UPDATE site.users SET email_verified_at = now() WHERE id = $1")
+        .bind(id)
+        .execute(&owner)
+        .await
+        .unwrap();
+
+    let cookie = format!("pulsars_auth={session}");
+    let (status, _, body) = ask_token(&env.app, "POST", &browser(&cookie)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body["token"].is_string());
 }
 
 #[tokio::test]

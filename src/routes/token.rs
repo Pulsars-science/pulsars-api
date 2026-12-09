@@ -57,16 +57,13 @@ pub async fn issue(
         .ok_or(ApiError::SessionInvalid)?;
     let (_, account) = live_session(&state, token).await?;
 
-    // The same gates as Laravel's `['auth', 'onboarding', 'verified']`.
-    let refused = |detail: &str| ApiError::Forbidden {
-        detail: detail.to_owned(),
-        instance: Some(uri.path().to_owned()),
-    };
-    if account.onboarding_at.is_none() {
-        return Err(refused("Onboarding required."));
-    }
+    // A verified address is enough. The welcome questions are the site's to
+    // ask: a member who skipped them is not shown as signed out in the games.
     if account.email_verified_at.is_none() {
-        return Err(refused("Your email address is not verified."));
+        return Err(ApiError::Forbidden {
+            detail: "Your email address is not verified.".to_owned(),
+            instance: Some(uri.path().to_owned()),
+        });
     }
 
     let who = account.id.to_string();

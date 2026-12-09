@@ -6,6 +6,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- `POST /v1/auth/token` no longer answers `403 Onboarding required.`: a
+  verified member gets a game token before the welcome questions. The games
+  and the languages section showed such a member as signed out. The site
+  now sends them to the questions on every page.
+
 ## [0.9.0] - 2026-12-09
 
 ### Upgrading
