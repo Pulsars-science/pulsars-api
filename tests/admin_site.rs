@@ -1842,6 +1842,83 @@ async fn a_course_view_is_counted_once_in_a_while() {
 }
 
 #[tokio::test]
+async fn server_errors_are_kept_with_their_route_and_time() {
+    let Some(env) = Env::new().await else { return };
+    let admin = admin(&env).await;
+    // The only test that writes this table: it starts from nothing.
+    sqlx::query("DELETE FROM site.http_errors")
+        .execute(&env.owner)
+        .await
+        .unwrap();
+    assert_eq!(stats7(&env, &admin).await["http"]["errors"], json!([]));
+
+    // A real one, through the middleware: Stripe is not configured here.
+    let (status, _) = Call::get("/v1/billing/plans?secret=1").send(&env.app).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    let (status, _) = Call::get("/nowhere").send(&env.app).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let pending = env.state.http_daily.pending_errors();
+    assert_eq!(pending.len(), 1);
+    let (key, error) = pending.iter().next().unwrap();
+    assert_eq!(key.method, "GET");
+    assert_eq!(key.route, "/v1/billing/plans");
+    assert_eq!(key.status, 503);
+    assert_eq!(error.count, 1);
+    assert_eq!(error.last_path, "/v1/billing/plans");
+
+    // Two instances write the same hours; errors only, so `site.http_daily`
+    // is left to the test below.
+    let now = chrono::Utc::now();
+    let noon = |days_ago: u64, minute: u32| {
+        (now.date_naive() - chrono::Days::new(days_ago))
+            .and_hms_opt(12, minute, 0)
+            .unwrap()
+            .and_utc()
+    };
+    let route = "/v1/courses/{slug}";
+    let internal = StatusCode::INTERNAL_SERVER_ERROR;
+    let one = pulsars_api::http_daily::HttpDaily::default();
+    one.record_error_at(noon(1, 5), "GET", route, "/v1/courses/a", internal);
+    one.record_error_at(noon(1, 40), "GET", route, "/v1/courses/b", internal);
+    one.record_error_at(noon(3, 0), "GET", route, "/v1/courses/c", internal);
+    one.record_error_at(
+        noon(1, 10),
+        "POST",
+        "/v1/login",
+        "/v1/login",
+        StatusCode::BAD_GATEWAY,
+    );
+    // Before the period: left out.
+    one.record_error_at(noon(9, 0), "GET", route, "/v1/courses/old", internal);
+    one.flush(&env.db).await.unwrap();
+    assert!(one.pending_errors().is_empty());
+    let other = pulsars_api::http_daily::HttpDaily::default();
+    other.record_error_at(noon(1, 20), "GET", route, "/v1/courses/d", internal);
+    other.flush(&env.db).await.unwrap();
+
+    let data = stats7(&env, &admin).await;
+    let errors = data["http"]["errors"].as_array().unwrap();
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    let courses = &errors[0];
+    assert_eq!(courses["method"], "GET");
+    assert_eq!(courses["route"], route);
+    assert_eq!(courses["status"], 500);
+    assert_eq!(courses["count"], 4);
+    assert_eq!(courses["values"], json!([0, 0, 0, 1, 0, 3, 0]));
+    assert_eq!(courses["hours"][12], 4);
+    assert_eq!(courses["hours"][11], 0);
+    // The last one of the hour, whichever instance wrote last.
+    assert_eq!(courses["last_path"], "/v1/courses/b");
+    assert_eq!(
+        courses["last_at"].as_str().unwrap()[..16],
+        noon(1, 40).to_rfc3339()[..16]
+    );
+    assert_eq!(errors[1]["route"], "/v1/login");
+    assert_eq!(errors[1]["status"], 502);
+    assert_eq!(errors[1]["count"], 1);
+}
+
+#[tokio::test]
 async fn http_traffic_is_kept_by_day_with_its_p95() {
     let Some(env) = Env::new().await else { return };
     let admin = admin(&env).await;

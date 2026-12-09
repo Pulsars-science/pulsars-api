@@ -6,6 +6,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Upgrading
+
+- Run `pulsars-api migrate` before restarting the service: table
+  `site.http_errors`.
+
+### Added
+
+- `GET /v1/admin/stats`: `http.errors`, where the 5xx responses of the
+  period came from. By method, route template and status: how many, day by
+  day and by hour of the day, with the time and the path of the last one.
+  Kept in `site.http_errors`, written every minute with the daily counts;
+  errors answered before this release were only counted.
+
 ## [0.8.0] - 2026-12-07
 
 ### Upgrading

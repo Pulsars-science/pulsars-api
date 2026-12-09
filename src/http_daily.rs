@@ -9,17 +9,21 @@
 //!   [`FLUSH_EVERY`] and once more at shutdown (`main.rs`), with sums: every
 //!   instance and every restart adds up. A failed flush puts its counts
 //!   back, to be added by the next one.
+//! - [`HttpDaily::record_error`] keeps where a 5xx response came from
+//!   (`site.http_errors`): by UTC hour, method, route template and status,
+//!   with the time and the path of the last one. The same flush writes it.
 //! - [`p95`] reads a percentile back from summed buckets.
 //!
 //! WebSocket upgrades, `/metrics` and the health check are not counted
 //! ([`counted`]): a match lasts minutes, and probes are not traffic.
 
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use axum::http::StatusCode;
-use chrono::{NaiveDate, Utc};
+use chrono::{DateTime, DurationRound, NaiveDate, TimeDelta, Utc};
 use sqlx::PgPool;
 
 /// Upper bounds of the latency buckets, in milliseconds (a request of
@@ -58,9 +62,38 @@ impl Day {
     }
 }
 
+/// Longest path kept as the example of an error, in bytes.
+pub const PATH_MAX: usize = 300;
+
+/// Which 5xx responses are counted together: one row of `site.http_errors`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ErrorKey {
+    /// The UTC hour the responses were sent in.
+    pub hour: DateTime<Utc>,
+    pub method: String,
+    /// The route template (`/v1/courses/{slug}`), never the raw path.
+    pub route: String,
+    pub status: u16,
+}
+
+/// The 5xx responses of an [`ErrorKey`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ErrorCount {
+    pub count: i64,
+    pub last_at: DateTime<Utc>,
+    /// The path of the last one, without its query string.
+    pub last_path: String,
+}
+
+#[derive(Debug, Default)]
+struct Pending {
+    days: HashMap<NaiveDate, Day>,
+    errors: HashMap<ErrorKey, ErrorCount>,
+}
+
 /// The accumulator, shared by every request of the process.
 #[derive(Debug, Clone, Default)]
-pub struct HttpDaily(Arc<Mutex<HashMap<NaiveDate, Day>>>);
+pub struct HttpDaily(Arc<Mutex<Pending>>);
 
 /// Whether a request to `route` answered with `status` counts.
 pub fn counted(route: &str, status: StatusCode) -> bool {
@@ -77,7 +110,7 @@ pub fn bucket(latency: Duration) -> usize {
 }
 
 impl HttpDaily {
-    fn days(&self) -> MutexGuard<'_, HashMap<NaiveDate, Day>> {
+    fn lock(&self) -> MutexGuard<'_, Pending> {
         // A panic while holding the lock leaves counts, not a broken state.
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -88,8 +121,8 @@ impl HttpDaily {
     }
 
     pub fn record_on(&self, day: NaiveDate, status: StatusCode, latency: Duration) {
-        let mut days = self.days();
-        let entry = days.entry(day).or_default();
+        let mut pending = self.lock();
+        let entry = pending.days.entry(day).or_default();
         entry.requests += 1;
         if status.is_server_error() {
             entry.errors_5xx += 1;
@@ -97,24 +130,85 @@ impl HttpDaily {
         entry.buckets[bucket(latency)] += 1;
     }
 
-    /// What is waiting to be flushed.
-    pub fn pending(&self) -> HashMap<NaiveDate, Day> {
-        self.days().clone()
+    /// Keeps where a 5xx response came from, now; any other status is
+    /// ignored.
+    pub fn record_error(&self, method: &str, route: &str, path: &str, status: StatusCode) {
+        self.record_error_at(Utc::now(), method, route, path, status);
     }
 
-    /// Adds what was counted since the last flush to `site.http_daily`, in
-    /// one transaction. On failure the counts go back into the accumulator
-    /// (with what was counted meanwhile), for the next flush.
+    pub fn record_error_at(
+        &self,
+        at: DateTime<Utc>,
+        method: &str,
+        route: &str,
+        path: &str,
+        status: StatusCode,
+    ) {
+        if !status.is_server_error() {
+            return;
+        }
+        let key = ErrorKey {
+            hour: at.duration_trunc(TimeDelta::hours(1)).unwrap_or(at),
+            method: method.to_owned(),
+            route: route.to_owned(),
+            status: status.as_u16(),
+        };
+        let mut end = path.len().min(PATH_MAX);
+        while !path.is_char_boundary(end) {
+            end -= 1;
+        }
+        let mut pending = self.lock();
+        let entry = pending.errors.entry(key).or_insert_with(|| ErrorCount {
+            count: 0,
+            last_at: at,
+            last_path: String::new(),
+        });
+        entry.count += 1;
+        if entry.count == 1 || at >= entry.last_at {
+            entry.last_at = at;
+            entry.last_path = path[..end].to_owned();
+        }
+    }
+
+    /// What is waiting to be flushed.
+    pub fn pending(&self) -> HashMap<NaiveDate, Day> {
+        self.lock().days.clone()
+    }
+
+    /// The 5xx responses waiting to be flushed.
+    pub fn pending_errors(&self) -> HashMap<ErrorKey, ErrorCount> {
+        self.lock().errors.clone()
+    }
+
+    /// Adds what was counted since the last flush to `site.http_daily` and
+    /// `site.http_errors`, in one transaction. On failure the counts go back
+    /// into the accumulator (with what was counted meanwhile), for the next
+    /// flush.
     pub async fn flush(&self, pool: &PgPool) -> Result<(), sqlx::Error> {
-        let taken = std::mem::take(&mut *self.days());
-        if taken.is_empty() {
+        let taken = std::mem::take(&mut *self.lock());
+        if taken.days.is_empty() && taken.errors.is_empty() {
             return Ok(());
         }
         let written = write(pool, &taken).await;
         if written.is_err() {
-            let mut days = self.days();
-            for (day, counts) in &taken {
-                days.entry(*day).or_default().add(counts);
+            let mut pending = self.lock();
+            for (day, counts) in &taken.days {
+                pending.days.entry(*day).or_default().add(counts);
+            }
+            for (key, theirs) in taken.errors {
+                match pending.errors.entry(key) {
+                    Entry::Vacant(slot) => {
+                        slot.insert(theirs);
+                    }
+                    Entry::Occupied(mut slot) => {
+                        let mine = slot.get_mut();
+                        mine.count += theirs.count;
+                        if theirs.last_at > mine.last_at {
+                            mine.last_at = theirs.last_at;
+                            mine.last_path = theirs.last_path;
+                        }
+                    }
+                }
             }
         }
         written
@@ -135,9 +229,9 @@ impl HttpDaily {
     }
 }
 
-async fn write(pool: &PgPool, days: &HashMap<NaiveDate, Day>) -> Result<(), sqlx::Error> {
+async fn write(pool: &PgPool, pending: &Pending) -> Result<(), sqlx::Error> {
     let mut tx = pool.begin().await?;
-    for (day, counts) in days {
+    for (day, counts) in &pending.days {
         sqlx::query(
             "INSERT INTO site.http_daily AS h (day, requests, errors_5xx, buckets)
              VALUES ($1, $2, $3, $4)
@@ -153,6 +247,26 @@ async fn write(pool: &PgPool, days: &HashMap<NaiveDate, Day>) -> Result<(), sqlx
         .bind(counts.requests)
         .bind(counts.errors_5xx)
         .bind(counts.buckets.as_slice())
+        .execute(&mut *tx)
+        .await?;
+    }
+    for (key, error) in &pending.errors {
+        sqlx::query(
+            "INSERT INTO site.http_errors AS e (hour, method, route, status, count, last_at, last_path)
+             VALUES ($1, $2, $3, $4, $5, $6, $7)
+             ON CONFLICT (hour, method, route, status) DO UPDATE
+                SET count = e.count + EXCLUDED.count,
+                    last_path = CASE WHEN EXCLUDED.last_at >= e.last_at
+                                     THEN EXCLUDED.last_path ELSE e.last_path END,
+                    last_at = greatest(e.last_at, EXCLUDED.last_at)",
+        )
+        .bind(key.hour)
+        .bind(&key.method)
+        .bind(&key.route)
+        .bind(i16::try_from(key.status).unwrap_or(i16::MAX))
+        .bind(error.count)
+        .bind(error.last_at)
+        .bind(&error.last_path)
         .execute(&mut *tx)
         .await?;
     }
@@ -256,5 +370,64 @@ mod tests {
         assert_eq!(pending[&day].requests, 2);
         assert_eq!(pending[&day].errors_5xx, 1);
         assert_eq!(pending[&day].buckets, with(&[(0, 1), (9, 1)]));
+    }
+
+    #[test]
+    fn errors_add_up_by_hour_route_and_status() {
+        let daily = HttpDaily::default();
+        let at = |h, m| {
+            NaiveDate::from_ymd_opt(2026, 12, 9)
+                .unwrap()
+                .and_hms_opt(h, m, 7)
+                .unwrap()
+                .and_utc()
+        };
+        let route = "/v1/courses/{slug}";
+        let unavailable = StatusCode::SERVICE_UNAVAILABLE;
+        daily.record_error_at(at(8, 56), "GET", route, "/v1/courses/b", unavailable);
+        // Earlier in the same hour: counted, but not the last one.
+        daily.record_error_at(at(8, 2), "GET", route, "/v1/courses/a", unavailable);
+        daily.record_error_at(at(9, 0), "GET", route, "/v1/courses/c", unavailable);
+        daily.record_error_at(
+            at(9, 1),
+            "GET",
+            route,
+            "/v1/courses/d",
+            StatusCode::BAD_GATEWAY,
+        );
+        // Not a server error: nothing kept.
+        daily.record_error_at(
+            at(9, 2),
+            "GET",
+            route,
+            "/v1/courses/e",
+            StatusCode::NOT_FOUND,
+        );
+
+        let errors = daily.pending_errors();
+        assert_eq!(errors.len(), 3);
+        let key = |hour, status| ErrorKey {
+            hour: at(hour, 0).duration_trunc(TimeDelta::hours(1)).unwrap(),
+            method: "GET".to_owned(),
+            route: route.to_owned(),
+            status,
+        };
+        let eight = &errors[&key(8, 503)];
+        assert_eq!(eight.count, 2);
+        assert_eq!(eight.last_at, at(8, 56));
+        assert_eq!(eight.last_path, "/v1/courses/b");
+        assert_eq!(errors[&key(9, 503)].count, 1);
+        assert_eq!(errors[&key(9, 502)].last_path, "/v1/courses/d");
+    }
+
+    #[test]
+    fn a_long_path_is_cut_on_a_character() {
+        let daily = HttpDaily::default();
+        let path = format!("/{}é", "a".repeat(PATH_MAX - 2));
+        daily.record_error("GET", "unmatched", &path, StatusCode::INTERNAL_SERVER_ERROR);
+        let errors = daily.pending_errors();
+        let kept = &errors.values().next().unwrap().last_path;
+        assert_eq!(kept.len(), PATH_MAX - 1);
+        assert!(path.starts_with(kept.as_str()));
     }
 }

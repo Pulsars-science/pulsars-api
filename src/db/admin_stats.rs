@@ -12,7 +12,7 @@
 
 use std::collections::HashMap;
 
-use chrono::{DateTime, Days, NaiveDate, NaiveDateTime, Utc};
+use chrono::{DateTime, Days, NaiveDate, NaiveDateTime, Timelike, Utc};
 use serde::Serialize;
 use sqlx::PgPool;
 
@@ -824,6 +824,91 @@ pub struct Http {
     pub errors_5xx: Series,
     /// Read from the summed latency buckets of the days (`http_daily::p95`).
     pub p95_ms: Percentile,
+    /// Where the 5xx responses of the period came from, most first; at most
+    /// [`HTTP_ERRORS_MAX`]. Recorded since `site.http_errors` exists: their
+    /// counts may add up to less than `errors_5xx`.
+    pub errors: Vec<HttpError>,
+}
+
+/// How many origins of 5xx responses the dashboard lists.
+pub const HTTP_ERRORS_MAX: i64 = 20;
+
+/// The 5xx responses of a method, a route template and a status over the
+/// period, from `site.http_errors`.
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct HttpError {
+    pub method: String,
+    pub route: String,
+    pub status: i16,
+    pub count: i64,
+    /// One per day of the period, oldest first.
+    pub values: Vec<i64>,
+    /// One per UTC hour of the day (0 to 23), over the period.
+    pub hours: Vec<i64>,
+    pub last_at: DateTime<Utc>,
+    /// The path of the last one, without its query string.
+    pub last_path: String,
+}
+
+async fn http_errors(pool: &PgPool, bounds: &Bounds) -> Result<Vec<HttpError>, sqlx::Error> {
+    type Row = (
+        String,
+        String,
+        i16,
+        DateTime<Utc>,
+        i64,
+        DateTime<Utc>,
+        String,
+    );
+    // The hours of the most frequent origins, the last hour first so that
+    // the first row of an origin carries its last path.
+    let rows: Vec<Row> = sqlx::query_as(
+        "WITH period AS (
+            SELECT * FROM site.http_errors
+             WHERE hour >= $1::date::timestamp AT TIME ZONE 'UTC'
+               AND hour < ($2::date + 1)::timestamp AT TIME ZONE 'UTC'),
+         top AS (
+            SELECT method, route, status FROM period
+             GROUP BY method, route, status
+             ORDER BY sum(count) DESC, max(last_at) DESC, route, method, status
+             LIMIT $3)
+         SELECT p.method, p.route, p.status, p.hour, p.count, p.last_at, p.last_path
+           FROM period p JOIN top USING (method, route, status)
+          ORDER BY p.last_at DESC",
+    )
+    .bind(bounds.start)
+    .bind(bounds.today)
+    .bind(HTTP_ERRORS_MAX)
+    .fetch_all(pool)
+    .await?;
+    let dates = bounds.dates();
+    let mut errors: Vec<HttpError> = Vec::new();
+    for (method, route, status, hour, count, last_at, last_path) in rows {
+        let found = errors
+            .iter()
+            .position(|e| e.method == method && e.route == route && e.status == status);
+        let index = found.unwrap_or_else(|| {
+            errors.push(HttpError {
+                method,
+                route,
+                status,
+                count: 0,
+                values: vec![0; dates.len()],
+                hours: vec![0; 24],
+                last_at,
+                last_path,
+            });
+            errors.len() - 1
+        });
+        let error = &mut errors[index];
+        error.count += count;
+        if let Some(day) = dates.iter().position(|d| *d == hour.date_naive()) {
+            error.values[day] += count;
+        }
+        error.hours[hour.hour() as usize] += count;
+    }
+    errors.sort_by(|a, b| b.count.cmp(&a.count).then(b.last_at.cmp(&a.last_at)));
+    Ok(errors)
 }
 
 pub async fn http(pool: &PgPool, bounds: &Bounds) -> Result<Http, sqlx::Error> {
@@ -875,6 +960,7 @@ pub async fn http(pool: &PgPool, bounds: &Bounds) -> Result<Http, sqlx::Error> {
         requests: bounds.series(&requests),
         errors_5xx: bounds.series(&errors),
         p95_ms,
+        errors: http_errors(pool, bounds).await?,
     })
 }
 
