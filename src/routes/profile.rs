@@ -10,6 +10,8 @@
 //! - `PUT /v1/me/locale`: the language of the account.
 //! - `PUT` / `DELETE /v1/me/avatar`: an image (`multipart/form-data`,
 //!   field `avatar`), served by `GET /v1/storage/{path}`.
+//! - `PUT` / `DELETE /v1/me/banner`: the wide image at the top of the public
+//!   profile, under the same rules (field `banner`).
 //! - `GET /v1/roles?category=matiere`: the roles a form offers.
 
 use axum::extract::{OriginalUri, Path, RawQuery, Request, State};
@@ -51,6 +53,7 @@ pub struct Profile {
     pub email: String,
     pub bio: Option<String>,
     pub avatar_url: Option<String>,
+    pub banner_url: Option<String>,
     pub goals: Vec<String>,
     pub school_level: Option<String>,
     pub class: Option<String>,
@@ -97,6 +100,7 @@ struct ProfileRow {
     email: String,
     bio: Option<String>,
     avatar: Option<String>,
+    banner: Option<String>,
     goals: Option<sqlx::types::Json<serde_json::Value>>,
     school_level: Option<String>,
     class: Option<String>,
@@ -113,7 +117,7 @@ pub async fn show(
 ) -> Result<Response, ApiError> {
     let id = member.id();
     let row: ProfileRow = sqlx::query_as(
-        "SELECT pseudo::text, email::text, bio::text, avatar::text, objectif::jsonb AS goals,
+        "SELECT pseudo::text, email::text, bio::text, avatar::text, banner::text, objectif::jsonb AS goals,
                 niveau_scolaire::text AS school_level, classe::text AS class, locale::text,
                 created_at AT TIME ZONE 'UTC' AS member_since,
                 (password IS NOT NULL AND password <> '') AS has_password,
@@ -133,6 +137,7 @@ pub async fn show(
     .await?;
     Ok(ok(Profile {
         avatar_url: avatar_url(&state, row.avatar.as_deref()),
+        banner_url: avatar_url(&state, row.banner.as_deref()),
         pseudo: row.pseudo,
         email: row.email,
         bio: row.bio,
@@ -424,6 +429,35 @@ pub async fn locale(
     Ok(empty())
 }
 
+/// One of the two images of a profile: the multipart field that carries it,
+/// which is also its key in the answer (`<field>_url`), its folder on the
+/// `public` disk, and the statements on its column of `site.users`.
+struct ProfileImage {
+    field: &'static str,
+    folder: &'static str,
+    /// The current path, with the row locked.
+    select: &'static str,
+    /// Sets the path (`$2`) of member `$1`.
+    update: &'static str,
+    clear: &'static str,
+}
+
+const AVATAR: ProfileImage = ProfileImage {
+    field: "avatar",
+    folder: "avatars/",
+    select: "SELECT avatar::text FROM site.users WHERE id = $1 FOR UPDATE",
+    update: "UPDATE site.users SET avatar = $2, updated_at = now() AT TIME ZONE 'UTC' WHERE id = $1",
+    clear: "UPDATE site.users SET avatar = NULL, updated_at = now() AT TIME ZONE 'UTC' WHERE id = $1",
+};
+/// The wide image at the top of the public profile.
+const BANNER: ProfileImage = ProfileImage {
+    field: "banner",
+    folder: "banners/",
+    select: "SELECT banner::text FROM site.users WHERE id = $1 FOR UPDATE",
+    update: "UPDATE site.users SET banner = $2, updated_at = now() AT TIME ZONE 'UTC' WHERE id = $1",
+    clear: "UPDATE site.users SET banner = NULL, updated_at = now() AT TIME ZONE 'UTC' WHERE id = $1",
+};
+
 /// `PUT /v1/me/avatar`: a JPEG, PNG, WebP or GIF of at most 4 MiB and
 /// 6000 px a side, recognised by its content. The previous one is deleted.
 pub async fn put_avatar(
@@ -431,16 +465,50 @@ pub async fn put_avatar(
     Verified(member): Verified,
     request: Request,
 ) -> Result<Response, ApiError> {
-    let form = upload::read(request, &state, AVATAR_MAX_BYTES).await?;
+    put_image(&state, member.id(), request, &AVATAR).await
+}
+
+/// `DELETE /v1/me/avatar`.
+pub async fn delete_avatar(
+    State(state): State<AppState>,
+    Verified(member): Verified,
+) -> Result<Response, ApiError> {
+    delete_image(&state, member.id(), &AVATAR).await
+}
+
+/// `PUT /v1/me/banner`: the same rules as the avatar, field `banner`.
+pub async fn put_banner(
+    State(state): State<AppState>,
+    Verified(member): Verified,
+    request: Request,
+) -> Result<Response, ApiError> {
+    put_image(&state, member.id(), request, &BANNER).await
+}
+
+/// `DELETE /v1/me/banner`.
+pub async fn delete_banner(
+    State(state): State<AppState>,
+    Verified(member): Verified,
+) -> Result<Response, ApiError> {
+    delete_image(&state, member.id(), &BANNER).await
+}
+
+async fn put_image(
+    state: &AppState,
+    member_id: i64,
+    request: Request,
+    kind: &ProfileImage,
+) -> Result<Response, ApiError> {
+    let form = upload::read(request, state, AVATAR_MAX_BYTES).await?;
     let field = |code, detail: &str| {
-        ApiError::InvalidFields(vec![ParameterError::field("avatar", code, detail)])
+        ApiError::InvalidFields(vec![ParameterError::field(kind.field, code, detail)])
     };
-    if form.too_large.iter().any(|f| f == "avatar") {
+    if form.too_large.iter().any(|f| f == kind.field) {
         return Err(field("too_large", "must be at most 4 MiB"));
     }
     let file = form
         .files
-        .get("avatar")
+        .get(kind.field)
         .ok_or_else(|| field("required", "is required"))?;
     let image = upload::image(&file.bytes)
         .ok_or_else(|| field("invalid_image", "must be a JPEG, PNG, WebP or GIF image"))?;
@@ -450,52 +518,58 @@ pub async fn put_avatar(
             "must be at most 6000 pixels a side",
         ));
     }
-    let path = format!("avatars/{}.{}", upload::random_name(40)?, image.extension);
+    let path = format!(
+        "{}{}.{}",
+        kind.folder,
+        upload::random_name(40)?,
+        image.extension
+    );
     let mut tx = state.db.begin().await?;
-    let old: Option<String> =
-        sqlx::query_scalar("SELECT avatar::text FROM site.users WHERE id = $1 FOR UPDATE")
-            .bind(member.id())
-            .fetch_one(&mut *tx)
-            .await?;
+    let old: Option<String> = sqlx::query_scalar(kind.select)
+        .bind(member_id)
+        .fetch_one(&mut *tx)
+        .await?;
     upload::store(&mut *tx, "public", &path, &file.bytes, image.mime).await?;
-    sqlx::query(
-        "UPDATE site.users SET avatar = $2, updated_at = now() AT TIME ZONE 'UTC' WHERE id = $1",
-    )
-    .bind(member.id())
-    .bind(&path)
-    .execute(&mut *tx)
-    .await?;
-    delete_file(&mut tx, old.as_deref()).await?;
+    sqlx::query(kind.update)
+        .bind(member_id)
+        .bind(&path)
+        .execute(&mut *tx)
+        .await?;
+    delete_file(&mut tx, old.as_deref(), kind.folder).await?;
     tx.commit().await?;
-    Ok(ok(
-        serde_json::json!({ "avatar_url": avatar_url(&state, Some(&path)) }),
-    ))
+    let mut body = serde_json::Map::new();
+    body.insert(
+        format!("{}_url", kind.field),
+        serde_json::json!(avatar_url(state, Some(&path))),
+    );
+    Ok(ok(serde_json::Value::Object(body)))
 }
 
-/// `DELETE /v1/me/avatar`.
-pub async fn delete_avatar(
-    State(state): State<AppState>,
-    Verified(member): Verified,
+async fn delete_image(
+    state: &AppState,
+    member_id: i64,
+    kind: &ProfileImage,
 ) -> Result<Response, ApiError> {
     let mut tx = state.db.begin().await?;
-    let old: Option<String> =
-        sqlx::query_scalar("SELECT avatar::text FROM site.users WHERE id = $1 FOR UPDATE")
-            .bind(member.id())
-            .fetch_one(&mut *tx)
-            .await?;
-    sqlx::query(
-        "UPDATE site.users SET avatar = NULL, updated_at = now() AT TIME ZONE 'UTC' WHERE id = $1",
-    )
-    .bind(member.id())
-    .execute(&mut *tx)
-    .await?;
-    delete_file(&mut tx, old.as_deref()).await?;
+    let old: Option<String> = sqlx::query_scalar(kind.select)
+        .bind(member_id)
+        .fetch_one(&mut *tx)
+        .await?;
+    sqlx::query(kind.clear)
+        .bind(member_id)
+        .execute(&mut *tx)
+        .await?;
+    delete_file(&mut tx, old.as_deref(), kind.folder).await?;
     tx.commit().await?;
     Ok(empty())
 }
 
-async fn delete_file(tx: &mut sqlx::PgConnection, path: Option<&str>) -> Result<(), sqlx::Error> {
-    if let Some(path) = path.filter(|p| p.starts_with("avatars/")) {
+async fn delete_file(
+    tx: &mut sqlx::PgConnection,
+    path: Option<&str>,
+    folder: &str,
+) -> Result<(), sqlx::Error> {
+    if let Some(path) = path.filter(|p| p.starts_with(folder)) {
         sqlx::query("DELETE FROM contenu.fichiers WHERE disque = 'public' AND chemin = $1")
             .bind(path)
             .execute(tx)

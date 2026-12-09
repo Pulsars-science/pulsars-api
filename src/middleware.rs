@@ -192,7 +192,7 @@ pub fn client_ip(parts: &Parts) -> Option<IpAddr> {
 
 /// The body limit of a request: `BODY_LIMIT_BYTES`, except for the
 /// uploads, which have the old site's: the two admin ones
-/// (`routes::admin::exams`) and the members' avatar, suggestion and
+/// (`routes::admin::exams`) and the members' avatar, banner, suggestion and
 /// proposed resource (`routes::upload::UPLOAD_BODY_LIMIT`). A declared
 /// length over it is refused before reading; a body that grows over it
 /// fails while it is read (413 either way).
@@ -205,7 +205,8 @@ pub async fn body_limit(
     use crate::routes::upload;
     let path = request.uri().path();
     let method = request.method();
-    let limit = if (method == axum::http::Method::PUT && path == "/v1/me/avatar")
+    let limit = if (method == axum::http::Method::PUT
+        && (path == "/v1/me/avatar" || path == "/v1/me/banner"))
         || (method == axum::http::Method::POST
             && (path == "/v1/suggestions" || path == "/v1/resource-requests"))
     {

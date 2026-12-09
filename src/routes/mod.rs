@@ -331,6 +331,10 @@ pub fn router(state: AppState) -> Router {
             "/v1/me/avatar",
             put(profile::put_avatar).delete(profile::delete_avatar),
         )
+        .route(
+            "/v1/me/banner",
+            put(profile::put_banner).delete(profile::delete_banner),
+        )
         .route("/v1/suggestions", post(feedback::suggestion))
         .route("/v1/resource-requests", post(feedback::resource_request))
         .layer(DefaultBodyLimit::max(upload::UPLOAD_BODY_LIMIT))
