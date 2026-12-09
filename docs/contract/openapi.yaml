@@ -7191,7 +7191,7 @@ components:
         donation_goal: { $ref: '#/components/schemas/DonationGoal' }
         http:
           type: object
-          required: [available, since, requests, errors_5xx, p95_ms]
+          required: [available, since, requests, errors_5xx, p95_ms, errors, routes]
           properties:
             available: { type: boolean, description: False when nothing was recorded over the period nor the one before. }
             since: { type: [string, 'null'], format: date, description: The first day recorded. }
@@ -7204,6 +7204,36 @@ components:
                 values: { type: array, items: { type: [integer, 'null'] }, description: One per day of the period, oldest first. }
                 total: { type: [integer, 'null'], description: Over the whole period. }
                 previous: { type: [integer, 'null'], description: Over the N days before. }
+            errors:
+              type: array
+              description: >-
+                Where the 5xx responses of the period came from, most first, at most 20.
+                Recorded since 0.9.0: their counts may add up to less than `errors_5xx`.
+              items:
+                type: object
+                required: [method, route, status, count, values, hours, last_at, last_path]
+                properties:
+                  method: { type: string, examples: [GET] }
+                  route: { type: string, description: 'The route template, or `unmatched`.', examples: ['/v1/courses/{slug}'] }
+                  status: { type: integer, minimum: 500, maximum: 599 }
+                  count: { type: integer }
+                  values: { type: array, items: { type: integer }, description: One per day of the period, oldest first. }
+                  hours: { type: array, items: { type: integer }, minItems: 24, maxItems: 24, description: One per UTC hour of the day, over the period. }
+                  last_at: { type: string, format: date-time }
+                  last_path: { type: string, description: The path of the last one, without its query string. }
+            routes:
+              type: array
+              description: The traffic of each route over the period, most requested first, at most 60. Recorded since 0.9.0.
+              items:
+                type: object
+                required: [method, route, requests, errors_5xx, avg_ms, max_ms]
+                properties:
+                  method: { type: string }
+                  route: { type: string, description: 'The route template, or `unmatched`.' }
+                  requests: { type: integer }
+                  errors_5xx: { type: integer }
+                  avg_ms: { type: number, description: The mean latency, in milliseconds. }
+                  max_ms: { type: number, description: The longest latency, in milliseconds. }
         catalog:
           type: array
           description: By downloads (most first), then name; subjects with nothing are left out.
