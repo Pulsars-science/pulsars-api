@@ -4,7 +4,6 @@
 
 use axum::extract::{OriginalUri, Path, RawQuery, State};
 use axum::http::HeaderMap;
-use chrono::{DateTime, SecondsFormat, Utc};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -380,10 +379,7 @@ fn to_summary(row: CourseRow, lang: Lang) -> CourseSummary {
     }
 }
 
-/// ISO 8601 in UTC with a `Z`, to the second.
-pub fn timestamp(at: DateTime<Utc>) -> String {
-    at.to_rfc3339_opts(SecondsFormat::Secs, true)
-}
+pub use crate::time::timestamp;
 
 // --- Lessons ----------------------------------------------------------------
 
@@ -549,11 +545,5 @@ mod tests {
                 ],
             })
         );
-    }
-
-    #[test]
-    fn timestamps_are_utc_seconds_with_z() {
-        let at = DateTime::from_timestamp(1_786_613_524, 999_000_000).unwrap_or_default();
-        assert_eq!(timestamp(at), "2026-08-13T09:32:04Z");
     }
 }

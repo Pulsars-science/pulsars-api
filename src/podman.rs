@@ -123,7 +123,7 @@ pub fn summarize(snapshot: &Value, now: DateTime<Utc>) -> Containers {
     let stale = now - taken_at > Duration::minutes(STALE_AFTER_MINUTES);
     let Some(ps) = snapshot.get("ps").and_then(Value::as_array) else {
         let mut unreadable = Containers::unavailable("unreadable");
-        unreadable.taken_at = Some(crate::routes::courses::timestamp(taken_at));
+        unreadable.taken_at = Some(crate::time::timestamp(taken_at));
         unreadable.stale = stale;
         return unreadable;
     };
@@ -142,7 +142,7 @@ pub fn summarize(snapshot: &Value, now: DateTime<Utc>) -> Containers {
     Containers {
         available: true,
         reason: None,
-        taken_at: Some(crate::routes::courses::timestamp(taken_at)),
+        taken_at: Some(crate::time::timestamp(taken_at)),
         stale,
         containers,
     }
@@ -277,7 +277,7 @@ fn container(ps: &Value, inspect: &[&Value], stats: &[&Value]) -> Option<Contain
             .to_owned(),
         state,
         health,
-        started_at: started_at.map(crate::routes::courses::timestamp),
+        started_at: started_at.map(crate::time::timestamp),
         restarts,
         cpu_percent,
         memory_bytes,
