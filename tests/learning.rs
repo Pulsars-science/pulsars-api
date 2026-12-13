@@ -368,6 +368,7 @@ async fn the_catalogue_filters_and_shows_the_members_state() {
     assert_eq!(list("state=todo").await, vec![2, 3, 4, 5]);
     assert_eq!(list("state=new").await, vec![2, 4, 5]);
     assert_eq!(list("q=POURCENTAGE").await, vec![4, 5]);
+    assert_eq!(list("q=pour%20centage").await, vec![4, 5]);
     assert_eq!(list("type=qcm").await, vec![1, 3]);
     assert_eq!(list("subject=mathematiques").await, vec![1, 2, 3, 4, 5]);
     assert_eq!(list("subject=chimie").await, Vec::<i64>::new());

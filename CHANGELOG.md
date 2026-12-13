@@ -18,6 +18,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   themed levels of 25 beginner words, each with its Revised Romanization
   (`reading_system`: `romanisation`) and French and English meanings.
 
+### Changed
+
+- The search (`q`) of `/v1/courses`, `/v1/exercises`, `/v1/exams`,
+  `/v1/resources` and `/v1/news` no longer needs the exact text: every
+  word must be found, in any order, whatever the case, the accents, the
+  spaces and the punctuation (`alex net` finds « AlexNet », `algebre`
+  finds « Algèbre »).
+
 ## [0.10.0] - 2026-12-09
 
 ### Upgrading
