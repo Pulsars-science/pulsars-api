@@ -76,7 +76,8 @@ pub struct CourseRow {
     pub total: i64,
 }
 
-/// Filters of `GET /v1/courses`. `search` is a `LIKE` pattern.
+/// Filters of `GET /v1/courses`. `search` holds the patterns of
+/// [`super::search::patterns`].
 #[derive(Debug, Default)]
 pub struct CourseFilters<'a> {
     pub subject: Option<&'a str>,
@@ -88,7 +89,7 @@ pub struct CourseFilters<'a> {
     pub theme: Option<&'a str>,
     /// Only courses with a translation in this language.
     pub translated_in: Option<&'a str>,
-    pub search: Option<&'a str>,
+    pub search: Option<&'a [String]>,
 }
 
 /// Order of `GET /v1/courses`.
@@ -143,8 +144,9 @@ pub async fn list(
             course_translations!(),
             " x
                      WHERE x.course_id = c.id AND x.lang = $7))
-            AND ($8::text IS NULL OR c.title ILIKE $8 OR c.description ILIKE $8
-                 OR t.title ILIKE $8 OR t.description ILIKE $8)
+            AND ($8::text[] IS NULL OR ",
+            search_key!("concat_ws(' ', c.title, c.description, t.title, t.description)"),
+            " LIKE ALL($8::text[]))
             AND ($9::text IS NULL OR (c.title, c.id) > ($9::text, $10::bigint))
             AND ($12::timestamptz IS NULL
                  OR (c.published_at, c.id) < ($12::timestamptz, $13::bigint))

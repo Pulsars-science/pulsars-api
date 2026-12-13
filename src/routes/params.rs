@@ -226,8 +226,8 @@ impl Params {
         Some(raw)
     }
 
-    /// `q`, as a case-insensitive `LIKE` pattern matching any substring.
-    pub fn search(&mut self) -> Option<String> {
+    /// `q`, as the patterns of its words (see [`crate::db::search`]).
+    pub fn search(&mut self) -> Option<Vec<String>> {
         let raw = self.raw("q")?;
         let chars = raw.chars().count();
         if !(SEARCH_MIN_CHARS..=SEARCH_MAX_CHARS).contains(&chars) {
@@ -238,7 +238,7 @@ impl Params {
             return None;
         }
         self.remember("q", &raw);
-        Some(like_pattern(&raw))
+        Some(crate::db::search::patterns(&raw))
     }
 
     /// Records that `name` needs `other`.
@@ -323,7 +323,7 @@ mod tests {
         assert_eq!(params.lang(), Lang::En);
         assert_eq!(params.limit(), 100);
         assert_eq!(params.one_of("difficulty", DIFFICULTIES), Some("debutant"));
-        assert_eq!(params.search().as_deref(), Some("%fée%"));
+        assert_eq!(params.search(), Some(vec!["%fee%".to_owned()]));
         assert!(params.finish().is_ok());
     }
 
