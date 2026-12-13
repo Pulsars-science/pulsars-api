@@ -94,8 +94,30 @@ impl<'a> Umami<'a> {
         to: DateTime<Utc>,
         limit: u32,
     ) -> Option<Vec<(String, i64)>> {
+        self.metrics("path", from, to, limit).await
+    }
+
+    /// The custom events the site sends (`umami.track`), with how many
+    /// times each was sent, most frequent first.
+    pub async fn events(
+        &self,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+        limit: u32,
+    ) -> Option<Vec<(String, i64)>> {
+        self.metrics("event", from, to, limit).await
+    }
+
+    /// `metrics?type=…`: the values of one dimension, with their counts.
+    async fn metrics(
+        &self,
+        kind: &str,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+        limit: u32,
+    ) -> Option<Vec<(String, i64)>> {
         let mut query = period(from, to);
-        query.push(("type", "path".to_owned()));
+        query.push(("type", kind.to_owned()));
         query.push(("limit", limit.to_string()));
         let data = self.get("metrics", &query).await?;
         Some(

@@ -70,6 +70,16 @@ pub struct TopPage {
     pub views: i64,
 }
 
+/// One of the site's Umami events, with how many times it was sent.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EventCount {
+    pub name: String,
+    pub count: i64,
+}
+
+/// The events of the study assistant (the chat bubble of the site).
+const ASSISTANT_EVENTS: &str = "assistant-";
+
 #[derive(Debug, Serialize)]
 pub struct Dashboard {
     pub period: Period,
@@ -86,6 +96,9 @@ pub struct Dashboard {
     pub games: stats::Games,
     /// The most viewed pages of the period, according to Umami.
     pub popular_pages: Vec<TopPage>,
+    /// The study assistant's events of the period (`assistant-*`),
+    /// according to Umami; null when Umami does not answer.
+    pub assistant_events: Option<Vec<EventCount>>,
     pub latest_signups: Vec<stats::LatestSignup>,
     pub to_process: stats::ToDo,
     pub pending: stats::Pending,
@@ -122,11 +135,12 @@ pub async fn dashboard(
         .umami
         .as_ref()
         .and_then(|config| Umami::new(config, &state.redis));
-    let (audience, visitors, pages) = match &umami {
+    let (audience, visitors, pages, assistant_events) = match &umami {
         Some(umami) => (
             audience(&state, umami, now).await,
             visitors(&state, umami, &bounds, now).await,
             top_pages(&state, umami, days, now).await,
+            assistant_events(&state, umami, days, now).await,
         ),
         None => (
             Audience {
@@ -139,6 +153,7 @@ pub async fn dashboard(
             },
             None,
             Vec::new(),
+            None,
         ),
     };
 
@@ -169,6 +184,7 @@ pub async fn dashboard(
         top_brains: stats::top_brains(db).await?,
         games: stats::games(db, &bounds).await?,
         popular_pages: pages,
+        assistant_events,
         latest_signups: stats::latest_signups(db).await?,
         to_process: stats::to_do(db).await?,
         pending: stats::pending(db).await?,
@@ -296,6 +312,32 @@ async fn top_pages(
     })
     .await
     .unwrap_or_default()
+}
+
+/// What the study assistant's bubble counted over the period: openings,
+/// questions, links followed, accounts it brought. `None` when Umami fails
+/// (an empty list would read as an unused assistant).
+async fn assistant_events(
+    state: &AppState,
+    umami: &Umami<'_>,
+    days: u32,
+    now: DateTime<Utc>,
+) -> Option<Vec<EventCount>> {
+    let key = format!("admin:umami:assistant:{days}");
+    let from = now
+        .checked_sub_days(Days::new(u64::from(days)))
+        .unwrap_or(now);
+    cached(state, &key, async {
+        let events = umami.events(from, now, 200).await?;
+        Some(
+            events
+                .into_iter()
+                .filter(|(name, _)| name.starts_with(ASSISTANT_EVENTS))
+                .map(|(name, count)| EventCount { name, count })
+                .collect::<Vec<_>>(),
+        )
+    })
+    .await
 }
 
 /// `GET /v1/admin/pending`: the badge of the admin header, cheap enough
