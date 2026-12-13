@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-13
+
 ### Upgrading
 
 - Run `pulsars-api migrate` before restarting the service: Korean in the
@@ -29,6 +31,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   word must be found, in any order, whatever the case, the accents, the
   spaces and the punctuation (`alex net` finds « AlexNet », `algebre`
   finds « Algèbre »).
+
+### Security
+
+- `lettre` 0.11.26, which fixes RUSTSEC-2026-0665, RUSTSEC-2026-0666
+  (a message body with very many line feeds kept a CPU core busy) and
+  RUSTSEC-2026-0667.
 
 ## [0.10.0] - 2026-12-09
 
@@ -657,7 +665,8 @@ archive's `sql/`), `pg_hba.conf` and `/etc/pulsars-api/migrate.env`, then
 - `GET /healthz` answers 503 (`down`) until Laravel's JWKS has been loaded
   once.
 
-[Unreleased]: https://github.com/Pulsars-science/pulsars-api/compare/v0.10.0...HEAD
+[Unreleased]: https://github.com/Pulsars-science/pulsars-api/compare/v0.11.0...HEAD
+[0.11.0]: https://github.com/Pulsars-science/pulsars-api/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/Pulsars-science/pulsars-api/compare/v0.9.1...v0.10.0
 [0.9.1]: https://github.com/Pulsars-science/pulsars-api/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/Pulsars-science/pulsars-api/compare/v0.8.0...v0.9.0
