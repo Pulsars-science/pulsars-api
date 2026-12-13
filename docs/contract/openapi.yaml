@@ -349,7 +349,7 @@ paths:
                   chapter_count: 2
                   lesson_count: 4
                   exercise_count: 5
-                  available_langs: [fr, en, es, ru, zh]
+                  available_langs: [fr, en, es, ko, ru, zh]
                   published_at: '2026-08-17T09:27:34Z'
                   updated_at: '2026-08-17T09:27:34Z'
                   web_url: https://pulsars.science/cours/les-bases-du-calcul
@@ -1003,7 +1003,7 @@ paths:
                 email: { type: string, maxLength: 255 }
                 password: { type: string, minLength: 8, maxLength: 255 }
                 password_confirmation: { type: string }
-                locale: { type: [string, 'null'], enum: [fr, en, es, ru, zh, null] }
+                locale: { type: [string, 'null'], enum: [fr, en, es, ko, ru, zh, null] }
       responses:
         '201': { $ref: '#/components/responses/Opened' }
         '400': { $ref: '#/components/responses/InvalidBody' }
@@ -1088,7 +1088,7 @@ paths:
               type: object
               additionalProperties: false
               properties:
-                lang: { type: [string, 'null'], enum: [fr, en, es, ru, zh, null], description: The mail's language when the account has none. }
+                lang: { type: [string, 'null'], enum: [fr, en, es, ko, ru, zh, null], description: The mail's language when the account has none. }
       responses:
         '204':
           description: Sent, or nothing to send.
@@ -1144,7 +1144,7 @@ paths:
               additionalProperties: false
               properties:
                 email: { type: string }
-                lang: { type: [string, 'null'], enum: [fr, en, es, ru, zh, null] }
+                lang: { type: [string, 'null'], enum: [fr, en, es, ko, ru, zh, null] }
       responses:
         '204':
           description: Done (sent or not).
@@ -4843,7 +4843,7 @@ paths:
               required: [locale]
               additionalProperties: false
               properties:
-                locale: { type: string, enum: [fr, en, es, ru, zh] }
+                locale: { type: string, enum: [fr, en, es, ko, ru, zh] }
       responses:
         '204': { description: Saved. }
         '401': { $ref: '#/components/responses/SessionInvalid' }
@@ -5096,7 +5096,7 @@ paths:
                 license_custom: { type: string }
                 description: { type: string }
                 category: { type: string }
-                lang: { type: string, enum: [fr, en, es, ru, zh] }
+                lang: { type: string, enum: [fr, en, es, ko, ru, zh] }
                 file: { type: string, format: binary }
       responses:
         '201':
@@ -5896,7 +5896,7 @@ components:
             chapter_count: 2
             lesson_count: 4
             exercise_count: 5
-            available_langs: [fr, en, es, ru, zh]
+            available_langs: [fr, en, es, ko, ru, zh]
             published_at: '2026-08-17T09:27:34Z'
             updated_at: '2026-08-17T09:27:34Z'
             web_url: https://pulsars.science/cours/les-bases-du-calcul
@@ -6030,7 +6030,7 @@ components:
   schemas:
     LangCode:
       type: string
-      enum: [fr, en, es, ru, zh]
+      enum: [fr, en, es, ko, ru, zh]
     Difficulty:
       type: string
       enum: [debutant, intermediaire, avance]
@@ -6077,7 +6077,7 @@ components:
         email: { type: string }
         email_verified: { type: boolean }
         onboarded: { type: boolean }
-        locale: { type: [string, 'null'], enum: [fr, en, es, ru, zh, null] }
+        locale: { type: [string, 'null'], enum: [fr, en, es, ko, ru, zh, null] }
     Session:
       type: object
       required: [token, expires_at, remember]
