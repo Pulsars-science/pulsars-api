@@ -5495,8 +5495,11 @@ components:
       name: q
       in: query
       description: |
-        Case-insensitive substring search on title and description, in the
-        original text and in the translation for `lang`. Minimum 2 characters.
+        Words searched in the title and the description, in the original
+        text and in the translation for `lang`. Every word must be found, in
+        any order, whatever the case, the accents, the spaces and the
+        punctuation: `alex net` finds « AlexNet », `algebre` finds
+        « Algèbre ». Minimum 2 characters.
       schema: { type: string, minLength: 2, maxLength: 100 }
     Disposition:
       name: disposition

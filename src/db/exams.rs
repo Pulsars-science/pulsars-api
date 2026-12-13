@@ -54,7 +54,8 @@ pub struct ExamRow {
     pub total: i64,
 }
 
-/// Filters of `GET /v1/exams`. `search` is a `LIKE` pattern.
+/// Filters of `GET /v1/exams`. `search` holds the patterns of
+/// [`super::search::patterns`].
 #[derive(Debug, Default)]
 pub struct ExamFilters<'a> {
     pub kind: Option<&'a str>,
@@ -63,7 +64,7 @@ pub struct ExamFilters<'a> {
     pub session: Option<&'a str>,
     pub country: Option<&'a str>,
     pub competition: Option<&'a str>,
-    pub search: Option<&'a str>,
+    pub search: Option<&'a [String]>,
 }
 
 /// One page of exams, newest first, after `after` or after `offset` rows.
@@ -83,7 +84,9 @@ pub async fn list(
             AND ($4::text IS NULL OR x.session = $4)
             AND ($5::text IS NULL OR x.country = $5)
             AND ($6::text IS NULL OR x.competition = $6)
-            AND ($7::text IS NULL OR x.title ILIKE $7 OR x.description ILIKE $7)
+            AND ($7::text[] IS NULL OR ",
+        search_key!("concat_ws(' ', x.title, x.description)"),
+        " LIKE ALL($7::text[]))
             AND ($8::timestamptz IS NULL OR (x.published_at, x.id) < ($8::timestamptz, $9::bigint))
           ORDER BY x.published_at DESC, x.id DESC
           LIMIT $10 OFFSET $11"
