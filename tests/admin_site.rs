@@ -1372,6 +1372,7 @@ async fn fake_umami() -> String {
     async fn website(
         headers: HeaderMap,
         Path(rest): Path<String>,
+        axum::extract::RawQuery(query): axum::extract::RawQuery,
     ) -> Result<AxumJson<Value>, StatusCode> {
         if headers
             .get(header::AUTHORIZATION)
@@ -1385,12 +1386,18 @@ async fn fake_umami() -> String {
             "" => json!({"createdAt": "2026-08-01T00:00:00.000Z"}),
             "stats" => json!({"visitors": 12, "pageviews": 34}),
             "pageviews" => json!({"pageviews": [], "sessions": [{"x": today, "y": 5}]}),
+            "metrics" if query.unwrap_or_default().contains("type=event") => json!([
+                {"x": "assistant-ouverture", "y": 40},
+                {"x": "newsletter", "y": 11},
+                {"x": "assistant-question", "y": 25},
+                {"x": "assistant-inscription", "y": 3},
+            ]),
             "metrics" => json!([{"x": "/cours", "y": 9}, {"x": "/", "y": 4}]),
             _ => return Err(StatusCode::NOT_FOUND),
         }))
     }
     async fn site(headers: HeaderMap) -> Result<AxumJson<Value>, StatusCode> {
-        website(headers, Path(String::new())).await
+        website(headers, Path(String::new()), axum::extract::RawQuery(None)).await
     }
 
     let app = axum::Router::new()
@@ -1426,6 +1433,7 @@ async fn the_audience_comes_from_umami_when_configured() {
                 "admin:umami:audience",
                 "admin:umami:visitors:7",
                 "admin:umami:pages:7",
+                "admin:umami:assistant:7",
             ])
             .await
             .unwrap();
@@ -1450,6 +1458,15 @@ async fn the_audience_comes_from_umami_when_configured() {
     assert_eq!(
         data["popular_pages"],
         json!([{"path": "/cours", "views": 9}, {"path": "/", "views": 4}])
+    );
+    // Only the study assistant's events, in Umami's order.
+    assert_eq!(
+        data["assistant_events"],
+        json!([
+            {"name": "assistant-ouverture", "count": 40},
+            {"name": "assistant-question", "count": 25},
+            {"name": "assistant-inscription", "count": 3},
+        ])
     );
 }
 

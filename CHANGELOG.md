@@ -17,6 +17,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   (vowels, consonants, double consonants and compound vowels), then 30
   themed levels of 25 beginner words, each with its Revised Romanization
   (`reading_system`: `romanisation`) and French and English meanings.
+- `GET /v1/admin/stats`: `assistant_events`, what the site's study
+  assistant counted over the period (the Umami events named
+  `assistant-*`: openings, questions, links followed, accounts it
+  brought); null when Umami does not answer.
 
 ### Changed
 

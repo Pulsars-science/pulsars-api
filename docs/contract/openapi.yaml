@@ -3153,7 +3153,8 @@ paths:
         (UTC, included) and starts at midnight N-1 days ago; each series
         also has `previous`, the total of the N days before.
 
-        `audience`, `series.visitors` and `popular_pages` come from Umami
+        `audience`, `series.visitors`, `popular_pages` and
+        `assistant_events` come from Umami
         (`UMAMI_*`), cached five minutes; without it `audience.available`
         is false and `series.visitors` null. The old site's `visits` log
         is not kept: `active_members` counts members with a dated activity
@@ -7222,6 +7223,14 @@ components:
         popular_pages:
           type: array
           items: { type: object, properties: { path: { type: string }, views: { type: integer } } }
+        assistant_events:
+          type: [array, 'null']
+          description: >-
+            The study assistant's events of the period (the site's Umami
+            events named `assistant-*`: `assistant-ouverture`,
+            `assistant-question`, `assistant-inscription`…), most frequent
+            first. Null when Umami is not configured or does not answer.
+          items: { type: object, properties: { name: { type: string }, count: { type: integer } } }
         latest_signups:
           type: array
           items:
