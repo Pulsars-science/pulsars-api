@@ -6,6 +6,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Upgrading
+
+- Run `pulsars-api migrate` before restarting the service: Korean in the
+  languages section (content only, no schema change).
+
+### Added
+
+- Korean (`ko`) in the languages section: the Hangul letters in 3 levels
+  (vowels, consonants, double consonants and compound vowels), then 30
+  themed levels of 25 beginner words, each with its Revised Romanization
+  (`reading_system`: `romanisation`) and French and English meanings.
+
 ## [0.10.0] - 2026-12-09
 
 ### Upgrading
