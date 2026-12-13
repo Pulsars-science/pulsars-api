@@ -1,7 +1,9 @@
 # Languages section
 
 `pulsars.science/langues` teaches foreign languages: Mandarin (vocabulary
-by HSK level, writing) and English (grammar topics).
+by HSK level, writing), English (vocabulary by CEFR level, grammar topics)
+and Korean (the Hangul letters, then themed levels of beginner words with
+their Revised Romanization).
 The front end is the `pulsars-langues` repository (Vue 3 + Vite, static,
 served by nginx under `/langues/`, like the games under `/jeux/`). This API
 serves its content.
