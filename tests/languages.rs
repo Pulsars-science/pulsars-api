@@ -241,6 +241,48 @@ async fn a_level_serves_its_words_and_neighbours() {
 }
 
 #[tokio::test]
+async fn korean_starts_with_hangul_then_themed_levels() {
+    let Some(app) = languages_app().await else {
+        return;
+    };
+    let (status, _, body) = get(&app, "/v1/languages/ko?lang=en").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let data = &body["data"];
+    assert_eq!(data["name"], "Korean");
+    assert_eq!(data["native_name"], "한국어");
+    assert_eq!(data["script"], "Hang");
+    assert_eq!(data["reading_system"], "romanisation");
+    assert_eq!(data["countries"], json!(["KR", "KP"]));
+    // The 40 letters in 3 levels, then 30 themed levels of 25 words.
+    let levels = data["levels"].as_array().expect("levels");
+    assert_eq!(levels.len(), 33);
+    assert_eq!(levels[0]["slug"], "hangeul-voyelles");
+    assert_eq!(levels[0]["framework"], "Hangeul");
+    assert_eq!(levels[0]["word_count"], 10);
+    assert_eq!(levels[3]["slug"], "salutations");
+    assert_eq!(levels[3]["title"], "Greetings and politeness");
+    assert!(levels[3..].iter().all(|l| l["word_count"] == 25));
+
+    let (_, _, body) = get(&app, "/v1/languages/ko/levels/famille").await;
+    let level = &body["data"];
+    assert_eq!(level["previous"]["slug"], "nombres-coreens");
+    assert_eq!(level["next"]["slug"], "jours-et-moments");
+    let words = level["words"].as_array().expect("words");
+    let mother = words
+        .iter()
+        .find(|w| w["text"] == "어머니")
+        .expect("어머니");
+    assert_eq!(mother["reading"], "eomeoni");
+    assert_eq!(mother["meaning"], "mère");
+    // No two words of a level share a meaning: the quiz has four choices.
+    let meanings: std::collections::HashSet<&str> = words
+        .iter()
+        .map(|w| w["meaning"].as_str().unwrap())
+        .collect();
+    assert_eq!(meanings.len(), words.len());
+}
+
+#[tokio::test]
 async fn english_lists_its_grammar_topics() {
     let Some(app) = languages_app().await else {
         return;
