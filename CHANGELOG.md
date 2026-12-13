@@ -30,6 +30,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   spaces and the punctuation (`alex net` finds « AlexNet », `algebre`
   finds « Algèbre »).
 
+### Security
+
+- `lettre` 0.11.26, which fixes RUSTSEC-2026-0665, RUSTSEC-2026-0666
+  (a message body with very many line feeds kept a CPU core busy) and
+  RUSTSEC-2026-0667.
+
 ## [0.10.0] - 2026-12-09
 
 ### Upgrading
