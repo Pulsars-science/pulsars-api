@@ -7,6 +7,12 @@
 //!   (120 per minute by default); any other request against the client IP
 //!   (60 per minute), taken from the last `X-Forwarded-For` entry, which
 //!   the edge sets.
+//! - A request with a personal API key (`Authorization: Bearer pulsars_…`,
+//!   `crate::auth::api_key`) is counted against the account that made the
+//!   key: 120 per minute by default, or the limit that account was given
+//!   (`site.api_quotas`). All the keys of an account share one counter. A
+//!   key that is unknown or revoked is a 401 `api-key-invalid`, so nobody
+//!   keeps calling with a dead key at the anonymous limit without knowing.
 //! - Counters live in Redis, so every API instance shares them: a key per
 //!   client, incremented on each request, that expires 60 seconds after the
 //!   client's first request of the window.
@@ -34,7 +40,8 @@ use axum::response::{IntoResponse, Response};
 use fred::prelude::{ClientLike as _, KeysInterface as _};
 use fred::types::ExpireOptions;
 
-use crate::auth::{self, TokenCheck};
+use crate::auth::{self, TokenCheck, api_key};
+use crate::db::api_keys;
 use crate::error::ApiError;
 use crate::middleware as mw;
 use crate::state::AppState;
@@ -59,6 +66,8 @@ pub const SERVICE_KEY: HeaderName = HeaderName::from_static("pulsars-service-key
 pub enum Client {
     /// Authenticated: the token's `sub`.
     Member(String),
+    /// A personal API key: the account that made it.
+    ApiKey(i64),
     /// Anonymous: the client IP, or `unknown` when there is none.
     Ip(String),
 }
@@ -67,6 +76,7 @@ impl Client {
     fn scope(&self) -> &'static str {
         match self {
             Self::Member(_) => "sub",
+            Self::ApiKey(_) => "key",
             Self::Ip(_) => "ip",
         }
     }
@@ -74,6 +84,7 @@ impl Client {
     fn key(&self) -> String {
         match self {
             Self::Member(sub) => format!("{KEY_PREFIX}:sub:{sub}"),
+            Self::ApiKey(user_id) => format!("{KEY_PREFIX}:key:{user_id}"),
             Self::Ip(ip) => format!("{KEY_PREFIX}:ip:{ip}"),
         }
     }
@@ -112,12 +123,11 @@ pub async fn rate_limit(State(state): State<AppState>, request: Request, next: N
         return next.run(request).await;
     }
     let (mut parts, body) = request.into_parts();
-    let client = identify(&state, &mut parts).await;
-    let request = Request::from_parts(parts, body);
-    let limit = match client {
-        Client::Member(_) => state.config.rate_limit_authenticated,
-        Client::Ip(_) => state.config.rate_limit_anonymous,
+    let (client, limit) = match identify(&state, &mut parts).await {
+        Ok(found) => found,
+        Err(error) => return error.into_response(),
     };
+    let request = Request::from_parts(parts, body);
 
     let Some(decision) = count(&state.redis, &client, limit).await else {
         return next.run(request).await;
@@ -147,10 +157,24 @@ pub fn is_service(state: &AppState, headers: &HeaderMap) -> bool {
     key.len() == given.len() && key.iter().zip(given).fold(0u8, |acc, (a, b)| acc | (a ^ b)) == 0
 }
 
-/// The member of a valid token, or else the client IP. The token check is
-/// left in the request for [`crate::auth::AuthUser`].
-async fn identify(state: &AppState, parts: &mut axum::http::request::Parts) -> Client {
+/// Who the request is counted against, and their limit: the account of an
+/// API key, the member of a valid token, or else the client IP. The token
+/// check is left in the request for [`crate::auth::AuthUser`].
+async fn identify(
+    state: &AppState,
+    parts: &mut axum::http::request::Parts,
+) -> Result<(Client, u32), ApiError> {
     if let Some(header) = parts.headers.get(header::AUTHORIZATION) {
+        if let Some(key) = api_key::from_header(header.as_bytes()) {
+            let key = key.map_err(|()| ApiError::ApiKeyInvalid)?;
+            let owner = api_keys::owner(&state.db, &api_key::digest(key))
+                .await?
+                .ok_or(ApiError::ApiKeyInvalid)?;
+            let limit = owner
+                .per_minute
+                .unwrap_or(state.config.rate_limit_authenticated);
+            return Ok((Client::ApiKey(owner.user_id), limit));
+        }
         let now = chrono::Utc::now().timestamp();
         let result = auth::authenticate(
             Some(header.as_bytes()),
@@ -160,10 +184,11 @@ async fn identify(state: &AppState, parts: &mut axum::http::request::Parts) -> C
         let member = result.as_ref().ok().map(|claims| claims.sub.clone());
         parts.extensions.insert(TokenCheck(result));
         if let Some(sub) = member {
-            return Client::Member(sub);
+            return Ok((Client::Member(sub), state.config.rate_limit_authenticated));
         }
     }
-    Client::Ip(mw::client_ip(parts).map_or_else(|| "unknown".to_owned(), |ip| ip.to_string()))
+    let ip = mw::client_ip(parts).map_or_else(|| "unknown".to_owned(), |ip| ip.to_string());
+    Ok((Client::Ip(ip), state.config.rate_limit_anonymous))
 }
 
 /// Counts one request for `client`. `None` when Redis cannot answer: the
@@ -281,6 +306,7 @@ mod tests {
             Client::Member("42".into()).key(),
             "pulsars-api:ratelimit:sub:42"
         );
+        assert_eq!(Client::ApiKey(42).key(), "pulsars-api:ratelimit:key:42");
         assert_eq!(
             Client::Ip("2001:db8::1".into()).key(),
             "pulsars-api:ratelimit:ip:2001:db8::1"

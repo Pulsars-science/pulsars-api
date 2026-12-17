@@ -103,8 +103,9 @@ Every error response has the media type `application/problem+json`:
 | `unauthorized` | 401 | Missing, invalid or expired token. Also sets `WWW-Authenticate: Bearer error="invalid_token"` (RFC 6750). See `auth-jwt.md`. |
 | `token-unavailable` | 503 | `POST /v1/auth/token` without a signing key configured (`JWT_SIGNING_KEY_FILE`). |
 | `session-invalid` | 401 | `Pulsars-Session` missing, unknown, expired or revoked. Sets `WWW-Authenticate: Session realm="api.pulsars.science"`. |
+| `api-key-invalid` | 401 | `Authorization: Bearer pulsars_…` whose key is unknown or revoked. Sets `WWW-Authenticate: Bearer realm="api.pulsars.science", error="invalid_token"`. |
 | `invalid-token` | 422 | A link sent by mail (`/v1/auth/email/verify`, `/v1/auth/password/reset-with-token`) that is unknown, used, expired, or was sent to another address. `errors` names `token`, code `invalid`. |
-| `conflict` | 409 | The request conflicts with an account's state; `reason` says how: `taken` (a provider identity linked to another account), `email_unverified` (an existing address the provider does not vouch for), `last_login_method` (unlinking the only way to log in). |
+| `conflict` | 409 | The request conflicts with an account's state; `reason` says how: `taken` (a provider identity linked to another account), `email_unverified` (an existing address the provider does not vouch for), `last_login_method` (unlinking the only way to log in), `too_many_keys` (an account already has 5 API keys). |
 | `forbidden` | 403 | Valid token, but not allowed; or an endpoint reserved to the service key. |
 | `not-found` | 404 | Unknown, unpublished or hidden resource. **Unpublished content answers 404, never 403**, so its existence does not leak. |
 | `method-not-allowed` | 405 | Sets `Allow` to the methods of that path, e.g. `GET,HEAD,OPTIONS`. |
@@ -188,6 +189,7 @@ cannot be silently dropped. The size limit is the server's
 |---|---|---|
 | Anonymous | 60 requests / minute | client IP (from `X-Forwarded-For`, set by the edge only) |
 | Authenticated (`Authorization: Bearer`) | 120 requests / minute | JWT `sub` |
+| A personal API key (`Authorization: Bearer pulsars_…`) | 120 requests / minute, or the limit the account was given | the account that made the key |
 | The site (`Pulsars-Service-Key`) | none | — |
 
 The site calls the API from the same machine for all its visitors, so its
@@ -196,6 +198,15 @@ calls would all share the loopback's limit. They carry the server's
 key never leaves the server: browsers and games never see it. Some routes
 have their own limits on top (logins, sign-ups, forms: `auth-sessions.md`,
 `openapi.yaml`), counted even with the service key.
+
+A member makes personal API keys from their account (`/v1/me/api-keys`,
+at most 5). A key is `pulsars_` followed by 43 characters; it is shown once
+and only its SHA-256 is stored. It is not a login: it opens nothing the
+public cannot read, it only moves the count from the client IP to the
+account, so a script keeps its limit wherever it runs. All the keys of an
+account share one counter. An account can be given a higher limit on
+request (`site.api_quotas`). A key that is unknown or revoked is refused
+(`api-key-invalid`) instead of being counted as anonymous.
 
 These are the limits the old site's `/api/v1` applied. Every response
 carries the draft IETF headers (`draft-ietf-httpapi-ratelimit-headers`):

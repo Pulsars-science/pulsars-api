@@ -13,6 +13,7 @@
 //! The site's own routes identify members by their session instead
 //! (`member.rs`).
 
+pub mod api_key;
 pub mod member;
 pub mod password;
 pub mod token;

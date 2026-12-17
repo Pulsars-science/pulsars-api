@@ -50,6 +50,7 @@ security of accounts), with the address and browser of the request:
 | `password_reset` | through a reset link (`detail.via = "link"`) |
 | `email_verified` | the address confirmed |
 | `oauth_login`, `oauth_linked`, `oauth_unlinked` | Google or Discord (`detail.provider`) |
+| `api_key_created`, `api_key_revoked` | a personal API key (`detail.key_id`, never the key) |
 
 **Kept 12 months** (`site.security_events`). A failure to write one never
 fails the request.

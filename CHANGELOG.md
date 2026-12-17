@@ -6,6 +6,23 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Upgrading
+
+- Run `pulsars-api migrate` before restarting the service: the tables
+  `site.api_keys` and `site.api_quotas`.
+
+### Added
+
+- Personal API keys: a member makes up to 5 from their account
+  (`GET`/`POST /v1/me/api-keys`, `DELETE /v1/me/api-keys/{id}`). A request
+  that carries one (`Authorization: Bearer pulsars_…`) is counted against
+  the account instead of the client IP: 120 requests a minute, shared by
+  the account's keys, wherever the request comes from. A key is shown once
+  and only its SHA-256 is stored; it is not a login. An unknown or revoked
+  key is a 401 `api-key-invalid`.
+- An account can be given another limit for its keys by hand, in
+  `site.api_quotas`.
+
 ## [0.11.0] - 2026-12-13
 
 ### Upgrading

@@ -12,6 +12,7 @@ pub mod sources;
 
 pub mod accounts;
 pub mod admin_stats;
+pub mod api_keys;
 pub mod brains;
 pub mod conversations;
 pub mod courses;
