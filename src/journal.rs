@@ -45,6 +45,8 @@ pub enum Security {
     OauthLogin,
     OauthLinked,
     OauthUnlinked,
+    ApiKeyCreated,
+    ApiKeyRevoked,
 }
 
 impl Security {
@@ -61,6 +63,8 @@ impl Security {
             Self::OauthLogin => "oauth_login",
             Self::OauthLinked => "oauth_linked",
             Self::OauthUnlinked => "oauth_unlinked",
+            Self::ApiKeyCreated => "api_key_created",
+            Self::ApiKeyRevoked => "api_key_revoked",
         }
     }
 }

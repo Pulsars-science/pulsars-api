@@ -93,6 +93,13 @@ tags:
     description: The member's dashboard, brains (`brains.md`) and the XP leaderboards.
   - name: profile
     description: The member's settings, welcome steps, language and avatar.
+  - name: api-keys
+    description: |
+      Personal API keys. A member makes them from their account and sends
+      one as `Authorization: Bearer pulsars_…`; the requests are then counted
+      against the account instead of the client IP, with a higher limit
+      (`README.md`, rate limits). A key is not a login: it opens nothing the
+      public cannot read.
   - name: billing
     description: |
       The subscription, paid through Stripe. Stripe is the source of truth;
@@ -4850,6 +4857,96 @@ paths:
         '401': { $ref: '#/components/responses/SessionInvalid' }
         '422': { $ref: '#/components/responses/InvalidFields' }
 
+  /v1/me/api-keys:
+    get:
+      tags: [api-keys]
+      operationId: listApiKeys
+      summary: The member's API keys
+      description: The live keys, newest first, never the keys themselves. Any session.
+      parameters:
+        - $ref: '#/components/parameters/SessionToken'
+      responses:
+        '200':
+          description: The keys and the account's limit
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [limit_per_minute, max_keys, keys]
+                    properties:
+                      limit_per_minute:
+                        type: integer
+                        description: Requests per minute the account's keys share (120, or the limit the account was given).
+                        example: 120
+                      max_keys: { type: integer, example: 5 }
+                      keys:
+                        type: array
+                        items: { $ref: '#/components/schemas/ApiKey' }
+        '401': { $ref: '#/components/responses/SessionInvalid' }
+    post:
+      tags: [api-keys]
+      operationId: createApiKey
+      summary: Make an API key
+      description: |
+        The key is in the answer and nowhere else afterwards: only its
+        SHA-256 is stored. At most 5 live keys an account (409, `reason`
+        `too_many_keys`) and 10 keys made an hour (429). Codes of `name`:
+        `required`, `too_long`, `invalid`. Verified members.
+      parameters:
+        - $ref: '#/components/parameters/SessionToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              additionalProperties: false
+              properties:
+                name: { type: string, minLength: 1, maxLength: 60, description: 'What the key is for; trimmed.', example: My revision script }
+      responses:
+        '201':
+          description: The new key, shown this once
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    allOf:
+                      - $ref: '#/components/schemas/ApiKey'
+                      - type: object
+                        required: [key]
+                        properties:
+                          key: { type: string, example: pulsars_Zk3vQ9d2mXw7Jt0aB5cH8eLr1uYs4pNf6gKo2iVx9Tq }
+        '401': { $ref: '#/components/responses/SessionInvalid' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/InvalidFields' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+
+  /v1/me/api-keys/{id}:
+    delete:
+      tags: [api-keys]
+      operationId: revokeApiKey
+      summary: Revoke an API key
+      description: The key stops working at once (401 `api-key-invalid`). Any session.
+      parameters:
+        - $ref: '#/components/parameters/SessionToken'
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '204': { description: Revoked. }
+        '401': { $ref: '#/components/responses/SessionInvalid' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
   /v1/me/avatar:
     put:
       tags: [profile]
@@ -5411,6 +5508,14 @@ components:
         `api.pulsars.science`, 5 minutes). Verified with the API's own key
         only; its public half is at `/.well-known/jwks.json`. See
         `auth-jwt.md`.
+    apiKey:
+      type: http
+      scheme: bearer
+      description: |
+        A personal API key (`pulsars_` and 43 characters), made by a member
+        with `POST /v1/me/api-keys`. Optional on every endpoint: it only
+        changes whom the request is counted against (`README.md`, rate
+        limits). An unknown or revoked key is a 401 `api-key-invalid`.
 
   parameters:
     AdminPage:
@@ -5681,7 +5786,7 @@ components:
             errors:
               - { parameter: token, detail: 'is unknown, used, expired or for another address', code: invalid }
     Conflict:
-      description: Conflicts with the account's state; `reason` is `taken`, `email_unverified` or `last_login_method`
+      description: Conflicts with the account's state; `reason` is `taken`, `email_unverified`, `last_login_method` or `too_many_keys`
       content:
         application/problem+json:
           schema: { $ref: '#/components/schemas/Problem' }

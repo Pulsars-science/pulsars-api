@@ -2,6 +2,7 @@
 
 pub mod account;
 pub mod admin;
+pub mod api_keys;
 pub mod auth;
 pub mod billing;
 pub mod casino;
@@ -305,6 +306,11 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/me/profile", get(profile::show).patch(profile::update))
         .route("/v1/me/onboarding", post(profile::onboarding))
         .route("/v1/me/locale", put(profile::locale))
+        .route(
+            "/v1/me/api-keys",
+            get(api_keys::list).post(api_keys::create),
+        )
+        .route("/v1/me/api-keys/{id}", delete(api_keys::revoke))
         .route("/v1/roles", get(profile::roles))
         .route("/v1/captcha", get(feedback::captcha))
         .route("/v1/reports", post(feedback::report))

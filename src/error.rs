@@ -69,6 +69,9 @@ pub enum ApiError {
     /// A `Pulsars-Session` that is missing, unknown, expired or revoked.
     #[error("session invalid")]
     SessionInvalid,
+    /// An `Authorization: Bearer pulsars_…` whose key is unknown or revoked.
+    #[error("API key invalid")]
+    ApiKeyInvalid,
     /// A link token sent by mail that is unknown, used, expired, or was
     /// sent to another address: 422 on `token`.
     #[error("invalid token")]
@@ -184,7 +187,9 @@ impl ApiError {
                 StatusCode::UNPROCESSABLE_ENTITY
             }
             Self::Conflict { .. } => StatusCode::CONFLICT,
-            Self::Unauthorized { .. } | Self::SessionInvalid => StatusCode::UNAUTHORIZED,
+            Self::Unauthorized { .. } | Self::SessionInvalid | Self::ApiKeyInvalid => {
+                StatusCode::UNAUTHORIZED
+            }
             Self::Forbidden { .. } | Self::InsufficientScope { .. } => StatusCode::FORBIDDEN,
             Self::UpgradeRequired => StatusCode::UPGRADE_REQUIRED,
             Self::NotFound { .. } => StatusCode::NOT_FOUND,
@@ -211,6 +216,7 @@ impl ApiError {
             Self::InvalidBody(_) | Self::InvalidFields(_) => ("invalid-body", "Invalid body"),
             Self::InvalidCredentials => ("invalid-credentials", "Invalid credentials"),
             Self::SessionInvalid => ("session-invalid", "Invalid session"),
+            Self::ApiKeyInvalid => ("api-key-invalid", "Invalid API key"),
             Self::InvalidToken => ("invalid-token", "Invalid link"),
             Self::Conflict { .. } => ("conflict", "Conflict"),
             Self::InvalidCursor => ("invalid-cursor", "Invalid cursor"),
@@ -252,6 +258,7 @@ impl ApiError {
             Self::SessionInvalid => {
                 Some("The session is missing, unknown, expired or revoked.".to_owned())
             }
+            Self::ApiKeyInvalid => Some("This API key is unknown or revoked.".to_owned()),
             Self::InvalidToken => Some(
                 "This link is unknown, already used, expired, or was sent to another address."
                     .to_owned(),
@@ -366,6 +373,14 @@ impl IntoResponse for ApiError {
             headers.insert(
                 header::WWW_AUTHENTICATE,
                 HeaderValue::from_static("Session realm=\"api.pulsars.science\""),
+            );
+        }
+        if let Self::ApiKeyInvalid = &self {
+            headers.insert(
+                header::WWW_AUTHENTICATE,
+                HeaderValue::from_static(
+                    "Bearer realm=\"api.pulsars.science\", error=\"invalid_token\"",
+                ),
             );
         }
         if let Self::RangeNotSatisfiable { size } = &self
