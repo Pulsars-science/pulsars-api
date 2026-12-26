@@ -6,6 +6,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `GET /v1/admin/stats`: `projects`, the audience (visitors and page views
+  over 24 hours, 7 and 28 days and in all) of the server's other sites
+  measured by the same Umami, declared in `UMAMI_PROJECTS`
+  (`Name=website-id,…`); `available` false when Umami does not answer for
+  one of them.
+
 ## [0.11.0] - 2026-12-13
 
 ### Upgrading
