@@ -64,6 +64,18 @@ pub struct Audience {
     pub connected_24h: i64,
 }
 
+/// The audience of another site of the server measured by the same Umami
+/// (`UMAMI_PROJECTS`).
+#[derive(Debug, Serialize)]
+pub struct ProjectAudience {
+    pub name: String,
+    /// False when Umami does not answer for this site.
+    pub available: bool,
+    pub visitors: Option<WindowCounts>,
+    pub page_views: Option<WindowCounts>,
+    pub measured_since: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TopPage {
     pub path: String,
@@ -84,6 +96,9 @@ const ASSISTANT_EVENTS: &str = "assistant-";
 pub struct Dashboard {
     pub period: Period,
     pub audience: Audience,
+    /// The other sites' audience, in `UMAMI_PROJECTS` order; empty without
+    /// Umami or projects.
+    pub projects: Vec<ProjectAudience>,
     pub accounts: stats::Accounts,
     pub content: stats::Content,
     pub community: stats::Community,
@@ -135,9 +150,10 @@ pub async fn dashboard(
         .umami
         .as_ref()
         .and_then(|config| Umami::new(config, &state.redis));
-    let (audience, visitors, pages, assistant_events) = match &umami {
+    let (audience, projects, visitors, pages, assistant_events) = match &umami {
         Some(umami) => (
             audience(&state, umami, now).await,
+            projects(&state, umami, now).await,
             visitors(&state, umami, &bounds, now).await,
             top_pages(&state, umami, days, now).await,
             assistant_events(&state, umami, days, now).await,
@@ -151,6 +167,7 @@ pub async fn dashboard(
                 measured_since: None,
                 connected_24h: 0,
             },
+            Vec::new(),
             None,
             Vec::new(),
             None,
@@ -173,6 +190,7 @@ pub async fn dashboard(
                 .collect(),
         },
         audience,
+        projects,
         accounts,
         content: stats::content(db).await?,
         community: stats::community(db).await?,
@@ -227,7 +245,47 @@ where
 }
 
 async fn audience(state: &AppState, umami: &Umami<'_>, now: DateTime<Utc>) -> Audience {
-    let measure = cached(state, "admin:umami:audience", async {
+    let measure = measure(state, umami, "admin:umami:audience", now).await;
+    Audience {
+        available: measure.is_some(),
+        configured: true,
+        visitors: measure.as_ref().map(|m| m.visitors.clone()),
+        page_views: measure.as_ref().map(|m| m.page_views.clone()),
+        measured_since: measure.map(|m| m.measured_since),
+        connected_24h: 0,
+    }
+}
+
+/// Each project's audience, cached under its website id.
+async fn projects(state: &AppState, umami: &Umami<'_>, now: DateTime<Utc>) -> Vec<ProjectAudience> {
+    let Some(config) = state.config.umami.as_ref() else {
+        return Vec::new();
+    };
+    let mut audiences = Vec::with_capacity(config.projects.len());
+    for project in &config.projects {
+        let site = umami.for_website(&project.website_id);
+        let key = format!("admin:umami:audience:{}", project.website_id);
+        let measure = measure(state, &site, &key, now).await;
+        audiences.push(ProjectAudience {
+            name: project.name.clone(),
+            available: measure.is_some(),
+            visitors: measure.as_ref().map(|m| m.visitors.clone()),
+            page_views: measure.as_ref().map(|m| m.page_views.clone()),
+            measured_since: measure.map(|m| m.measured_since),
+        });
+    }
+    audiences
+}
+
+/// Visitors and page views over 24 hours, 7 and 28 days and since the
+/// website was created in Umami.
+async fn measure(
+    state: &AppState,
+    umami: &Umami<'_>,
+    key: &str,
+    now: DateTime<Utc>,
+) -> Option<Measure> {
+    cached(state, key, async {
         let since = umami.measured_since().await?;
         let mut visitors = [0i64; 4];
         let mut views = [0i64; 4];
@@ -254,15 +312,7 @@ async fn audience(state: &AppState, umami: &Umami<'_>, now: DateTime<Utc>) -> Au
             measured_since: timestamp(since),
         })
     })
-    .await;
-    Audience {
-        available: measure.is_some(),
-        configured: true,
-        visitors: measure.as_ref().map(|m| m.visitors.clone()),
-        page_views: measure.as_ref().map(|m| m.page_views.clone()),
-        measured_since: measure.map(|m| m.measured_since),
-        connected_24h: 0,
-    }
+    .await
 }
 
 /// Visitors by day over the period and the one before; null when Umami

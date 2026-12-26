@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Pulsars API
-  version: 0.11.0
+  version: 0.12.0
   summary: The back end of pulsars.science and its game server.
   description: |
     The API of https://pulsars.science. It owns the database and serves
@@ -3153,7 +3153,7 @@ paths:
         (UTC, included) and starts at midnight N-1 days ago; each series
         also has `previous`, the total of the N days before.
 
-        `audience`, `series.visitors`, `popular_pages` and
+        `audience`, `projects`, `series.visitors`, `popular_pages` and
         `assistant_events` come from Umami
         (`UMAMI_*`), cached five minutes; without it `audience.available`
         is false and `series.visitors` null. The old site's `visits` log
@@ -7134,6 +7134,22 @@ components:
             page_views: { oneOf: [{ $ref: '#/components/schemas/Windows' }, { type: 'null' }] }
             measured_since: { type: [string, 'null'], format: date-time }
             connected_24h: { type: integer }
+        projects:
+          type: array
+          description: |
+            The audience of the server's other sites measured by the same
+            Umami (`UMAMI_PROJECTS`), in that order, cached five minutes
+            each. Empty without Umami or projects; `available` false (and
+            the numbers null) when Umami does not answer for that site.
+          items:
+            type: object
+            required: [name, available, visitors, page_views, measured_since]
+            properties:
+              name: { type: string }
+              available: { type: boolean }
+              visitors: { oneOf: [{ $ref: '#/components/schemas/Windows' }, { type: 'null' }] }
+              page_views: { oneOf: [{ $ref: '#/components/schemas/Windows' }, { type: 'null' }] }
+              measured_since: { type: [string, 'null'], format: date-time }
         accounts:
           type: object
           properties:

@@ -157,6 +157,16 @@ pub struct UmamiConfig {
     pub website_id: String,
     pub username: String,
     pub password: Secret,
+    /// The other sites of the server measured by the same instance
+    /// (`UMAMI_PROJECTS`), whose audience the dashboard shows too.
+    pub projects: Vec<UmamiProject>,
+}
+
+/// One of `UMAMI_PROJECTS`' `Name=website-id` pairs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UmamiProject {
+    pub name: String,
+    pub website_id: String,
 }
 
 /// DeepL, which translates forum posts (Laravel's `services.deepl`).
@@ -358,6 +368,7 @@ impl Config {
                 reader.optional_raw("UMAMI_USERNAME"),
                 reader.optional_raw("UMAMI_PASSWORD"),
             ],
+            reader.optional_raw("UMAMI_PROJECTS"),
             &mut reader.problems,
         );
         let stripe = parse_stripe(
@@ -785,10 +796,27 @@ fn parse_http_url(value: &str, environment: Environment) -> Result<String, Strin
     Ok(value.to_owned())
 }
 
-/// The four Umami variables, or none.
-fn parse_umami(values: [Option<String>; 4], problems: &mut Vec<String>) -> Option<UmamiConfig> {
+/// The four Umami variables, or none; `UMAMI_PROJECTS` only with them.
+fn parse_umami(
+    values: [Option<String>; 4],
+    projects: Option<String>,
+    problems: &mut Vec<String>,
+) -> Option<UmamiConfig> {
+    let projects = match projects.as_deref().map(parse_umami_projects) {
+        None => Vec::new(),
+        Some(Ok(projects)) => projects,
+        Some(Err(message)) => {
+            problems.push(format!("UMAMI_PROJECTS: {message}"));
+            return None;
+        }
+    };
     match values {
-        [None, None, None, None] => None,
+        [None, None, None, None] => {
+            if !projects.is_empty() {
+                problems.push("UMAMI_PROJECTS: needs the four UMAMI_* variables".to_owned());
+            }
+            None
+        }
         [Some(url), Some(website_id), Some(username), Some(password)] => {
             match parse_url_scheme(&url, &["http", "https"]) {
                 Ok(()) => Some(UmamiConfig {
@@ -796,6 +824,7 @@ fn parse_umami(values: [Option<String>; 4], problems: &mut Vec<String>) -> Optio
                     website_id,
                     username,
                     password: Secret::new(password),
+                    projects,
                 }),
                 Err(message) => {
                     problems.push(format!("UMAMI_URL: {message}"));
@@ -812,6 +841,25 @@ fn parse_umami(values: [Option<String>; 4], problems: &mut Vec<String>) -> Optio
             None
         }
     }
+}
+
+/// `SELENE=1b2c…,Other=3d4e…`: a name and an Umami website id per site.
+fn parse_umami_projects(value: &str) -> Result<Vec<UmamiProject>, String> {
+    let message = || "must look like `Name=website-id,Other=website-id`".to_owned();
+    value
+        .split(',')
+        .map(|pair| {
+            let (name, website_id) = pair.split_once('=').ok_or_else(message)?;
+            let (name, website_id) = (name.trim(), website_id.trim());
+            if name.is_empty() || website_id.is_empty() {
+                return Err(message());
+            }
+            Ok(UmamiProject {
+                name: name.to_owned(),
+                website_id: website_id.to_owned(),
+            })
+        })
+        .collect()
 }
 
 /// The Stripe variables: the three required ones together, or none.
@@ -1366,8 +1414,52 @@ mod tests {
         let umami = config.umami.unwrap();
         assert_eq!(umami.url, "http://127.0.0.1:3001");
         assert_eq!(umami.password.expose(), "secret");
+        assert!(umami.projects.is_empty());
         let error = with(&[("UMAMI_URL", "http://127.0.0.1:3001")]).unwrap_err();
         assert!(error.problems[0].contains("set all four or none"));
+    }
+
+    #[test]
+    fn umami_projects_are_name_and_website_id_pairs() {
+        let umami = [
+            ("UMAMI_URL", "http://127.0.0.1:3001"),
+            ("UMAMI_WEBSITE_ID", "site"),
+            ("UMAMI_USERNAME", "admin"),
+            ("UMAMI_PASSWORD", "secret"),
+        ];
+        let projects = |value: &'static str| {
+            let mut vars = umami.to_vec();
+            vars.push(("UMAMI_PROJECTS", value));
+            with(&vars)
+        };
+        let config = projects(" SELENE = 1b2c ,Other=3d4e").unwrap();
+        assert_eq!(
+            config.umami.unwrap().projects,
+            [
+                UmamiProject {
+                    name: "SELENE".to_owned(),
+                    website_id: "1b2c".to_owned(),
+                },
+                UmamiProject {
+                    name: "Other".to_owned(),
+                    website_id: "3d4e".to_owned(),
+                },
+            ]
+        );
+        for malformed in ["SELENE", "=1b2c", "SELENE=", "SELENE=1b2c,"] {
+            let problems = projects(malformed).unwrap_err().problems;
+            assert!(
+                problems[0].starts_with("UMAMI_PROJECTS: must look like"),
+                "{malformed}: {problems:?}"
+            );
+        }
+        let problems = with(&[("UMAMI_PROJECTS", "SELENE=1b2c")])
+            .unwrap_err()
+            .problems;
+        assert_eq!(
+            problems,
+            ["UMAMI_PROJECTS: needs the four UMAMI_* variables"]
+        );
     }
 
     #[test]

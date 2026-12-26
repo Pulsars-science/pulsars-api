@@ -6,6 +6,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-26
+
+### Added
+
+- `GET /v1/admin/stats`: `projects`, the audience (visitors and page views
+  over 24 hours, 7 and 28 days and in all) of the server's other sites
+  measured by the same Umami, declared in `UMAMI_PROJECTS`
+  (`Name=website-id,…`); `available` false when Umami does not answer for
+  one of them.
+
 ## [0.11.0] - 2026-12-13
 
 ### Upgrading
@@ -665,7 +675,8 @@ archive's `sql/`), `pg_hba.conf` and `/etc/pulsars-api/migrate.env`, then
 - `GET /healthz` answers 503 (`down`) until Laravel's JWKS has been loaded
   once.
 
-[Unreleased]: https://github.com/Pulsars-science/pulsars-api/compare/v0.11.0...HEAD
+[Unreleased]: https://github.com/Pulsars-science/pulsars-api/compare/v0.12.0...HEAD
+[0.12.0]: https://github.com/Pulsars-science/pulsars-api/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/Pulsars-science/pulsars-api/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/Pulsars-science/pulsars-api/compare/v0.9.1...v0.10.0
 [0.9.1]: https://github.com/Pulsars-science/pulsars-api/compare/v0.9.0...v0.9.1
