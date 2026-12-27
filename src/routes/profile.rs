@@ -40,7 +40,7 @@ pub const GOALS: &[&str] = &[
 /// `Support\Onboarding::niveaux()`.
 pub const SCHOOL_LEVELS: &[&str] = &["college", "lycee", "superieur", "adulte"];
 /// `config/localisation.php`, `langues`.
-pub const LOCALES: &[&str] = &["fr", "en", "es", "ru", "zh"];
+pub const LOCALES: &[&str] = &["fr", "en", "es", "ko", "ru", "zh"];
 const CATEGORIES: &[&str] = &["permission", "matiere", "distinction"];
 
 /// An avatar, as a suggestion's image: at most 4 MiB, 6000 px a side.

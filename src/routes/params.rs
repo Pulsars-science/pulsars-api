@@ -24,7 +24,7 @@ pub const MAX_PAGE: u32 = 1000;
 /// Longest cursor accepted.
 const CURSOR_MAX_BYTES: usize = 512;
 
-/// Content language (`?lang=fr|en|es|ru|zh`).
+/// Content language (`?lang=fr|en|es|ko|ru|zh`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Lang {
     /// The source language.
@@ -32,6 +32,7 @@ pub enum Lang {
     Fr,
     En,
     Es,
+    Ko,
     Ru,
     Zh,
 }
@@ -42,6 +43,7 @@ impl Lang {
             Self::Fr => "fr",
             Self::En => "en",
             Self::Es => "es",
+            Self::Ko => "ko",
             Self::Ru => "ru",
             Self::Zh => "zh",
         }
@@ -54,13 +56,14 @@ impl Lang {
             Self::Fr => None,
             Self::En => Some("en"),
             Self::Es => Some("es"),
+            Self::Ko => Some("ko"),
             Self::Ru => Some("ru"),
             Self::Zh => Some("zh"),
         }
     }
 }
 
-pub const LANGS: &[&str] = &["fr", "en", "es", "ru", "zh"];
+pub const LANGS: &[&str] = &["fr", "en", "es", "ko", "ru", "zh"];
 pub const DIFFICULTIES: &[&str] = &["debutant", "intermediaire", "avance"];
 pub const LEVELS: &[&str] = &["college", "lycee", "superieur"];
 pub const EXERCISE_TYPES: &[&str] = &["qcm", "reponse_courte", "reponse_libre"];
@@ -132,6 +135,7 @@ impl Params {
         match self.pick("lang", LANGS) {
             Some("en") => Lang::En,
             Some("es") => Lang::Es,
+            Some("ko") => Lang::Ko,
             Some("ru") => Lang::Ru,
             Some("zh") => Lang::Zh,
             _ => Lang::Fr,
