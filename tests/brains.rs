@@ -1,0 +1,167 @@
+//! Brains earned in the languages section (`POST /v1/languages/me/lessons`),
+//! `docs/contract/brains.md` §2. Mandarin `hsk-1` comes with the `langues`
+//! migration.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod common;
+
+use axum::http::{StatusCode, header};
+use chrono::Utc;
+use common::{Call, Env, TestMember};
+use pulsars_api::auth::token::testing;
+use serde_json::{Value, json};
+
+/// A game token for `member`, as `POST /v1/auth/token` issues it.
+fn token(env: &Env, member: &TestMember) -> String {
+    let signer = env.state.config.token_signer.as_ref().unwrap();
+    testing::token(
+        &signer.key,
+        &signer.kid,
+        &member.id.to_string(),
+        Utc::now().timestamp(),
+    )
+}
+
+async fn finish(env: &Env, token: Option<&str>, body: Value) -> (StatusCode, Value) {
+    let mut call = Call::post("/v1/languages/me/lessons").json(body);
+    if let Some(token) = token {
+        call = call.header("authorization", &format!("Bearer {token}"));
+    }
+    call.send(&env.app).await
+}
+
+fn lesson(attempt: uuid::Uuid) -> Value {
+    json!({"language": "zh", "level": "hsk-1", "attempt": attempt.to_string()})
+}
+
+async fn movements(env: &Env, user_id: i64) -> Vec<(String, String, i32, Value)> {
+    sqlx::query_as(
+        "SELECT raison::text, cle::text, montant, details::jsonb
+           FROM site.cerveaux_mouvements WHERE user_id = $1 ORDER BY id",
+    )
+    .bind(user_id)
+    .fetch_all(&env.owner)
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn a_finished_language_lesson_pays_once_per_attempt() {
+    let Some(env) = Env::new().await else { return };
+    let ada = env.member().verified().create().await;
+    let token = token(&env, &ada);
+    let attempt = uuid::Uuid::new_v4();
+
+    let (status, headers, body) = Call::post("/v1/languages/me/lessons")
+        .json(lesson(attempt))
+        .header("authorization", &format!("Bearer {token}"))
+        .send_full(&env.app)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body, json!({"earned": 5, "brains": 5}));
+    assert_eq!(headers[header::CACHE_CONTROL], "no-store");
+
+    // The same attempt again (a retry): nothing more.
+    let (status, body) = finish(&env, Some(&token), lesson(attempt)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, json!({"earned": 0, "brains": 5}));
+
+    let rows = movements(&env, ada.id).await;
+    assert_eq!(
+        rows,
+        vec![(
+            "langue".to_owned(),
+            format!("langue:{attempt}"),
+            5,
+            json!({"language": "zh", "level": "hsk-1"})
+        )]
+    );
+
+    // The dashboard's history names the reason.
+    let (_, body) = Call::get("/v1/me/brains")
+        .session(&ada.token)
+        .send(&env.app)
+        .await;
+    assert_eq!(body["data"][0]["reason"], "langue");
+}
+
+#[tokio::test]
+async fn language_lessons_have_no_daily_cap() {
+    let Some(env) = Env::new().await else { return };
+    let ada = env.member().verified().create().await;
+    let token = token(&env, &ada);
+    let mut earned = Vec::new();
+    for _ in 0..6 {
+        let (status, body) = finish(&env, Some(&token), lesson(uuid::Uuid::new_v4())).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        earned.push(body["earned"].as_i64().unwrap());
+    }
+    assert_eq!(earned, vec![5; 6]);
+    let (_, body) = finish(&env, Some(&token), lesson(uuid::Uuid::new_v4())).await;
+    assert_eq!(body["brains"], 35);
+    assert_eq!(movements(&env, ada.id).await.len(), 7);
+}
+
+#[tokio::test]
+async fn language_lessons_need_a_token_and_a_real_level() {
+    let Some(env) = Env::new().await else { return };
+    let ada = env.member().verified().create().await;
+    let token = token(&env, &ada);
+
+    let (status, body) = finish(&env, None, lesson(uuid::Uuid::new_v4())).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+
+    let unknown =
+        json!({"language": "zh", "level": "hsk-99", "attempt": uuid::Uuid::new_v4().to_string()});
+    let (status, body) = finish(&env, Some(&token), unknown).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+
+    let (status, body) = finish(
+        &env,
+        Some(&token),
+        json!({"language": "", "level": "hsk-1", "attempt": "nope"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let fields: Vec<&str> = body["errors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["parameter"].as_str().unwrap())
+        .collect();
+    assert_eq!(fields, ["language", "attempt"]);
+
+    // A guest's token (no account id) earns nothing.
+    let signer = env.state.config.token_signer.as_ref().unwrap();
+    let guest = testing::token(
+        &signer.key,
+        &signer.kid,
+        "guest:4f1c",
+        Utc::now().timestamp(),
+    );
+    let (status, _) = finish(&env, Some(&guest), lesson(uuid::Uuid::new_v4())).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(movements(&env, ada.id).await.is_empty());
+}
+
+#[tokio::test]
+async fn the_languages_front_end_may_call_from_a_browser() {
+    let Some(env) = Env::new().await else { return };
+    let (status, headers, _) = Call::new("OPTIONS", "/v1/languages/me/lessons")
+        .origin(common::ORIGIN)
+        .header("access-control-request-method", "POST")
+        .header(
+            "access-control-request-headers",
+            "authorization,content-type",
+        )
+        .send_full(&env.app)
+        .await;
+    assert!(status.is_success(), "{status}");
+    assert_eq!(headers[header::ACCESS_CONTROL_ALLOW_ORIGIN], common::ORIGIN);
+    let allowed = headers[header::ACCESS_CONTROL_ALLOW_HEADERS]
+        .to_str()
+        .unwrap()
+        .to_ascii_lowercase();
+    assert!(allowed.contains("authorization"), "{allowed}");
+}

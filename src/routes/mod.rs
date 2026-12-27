@@ -152,8 +152,8 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/game/ws", get(game::ws))
         .layer(from_fn_with_state(state.clone(), rate_limit::rate_limit));
 
-    // Authenticated endpoints: only the game front end may call them from a
-    // browser. Without `Origin` (server to server) the CORS layer stays out
+    // Authenticated endpoints: only the front ends of `CORS_ALLOWED_ORIGINS`
+    // (the game, the languages section) may call them from a browser. Without `Origin` (server to server) the CORS layer stays out
     // of the way.
     let authenticated = Router::new()
         .route("/v1/me", get(me::me).options(preflight))
@@ -193,6 +193,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/v1/languages/admin/stats",
             get(languages::admin_stats).options(preflight),
+        )
+        .route(
+            "/v1/languages/me/lessons",
+            post(languages::lesson_finished).options(preflight),
         )
         .layer(from_fn_with_state(state.clone(), rate_limit::rate_limit))
         .layer(mw::cors_restricted(config.cors_allowed_origins.clone()));

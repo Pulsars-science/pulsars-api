@@ -6,6 +6,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `POST /v1/languages/me/lessons`: a signed-in member (game token) earns 5
+  brains for each lesson finished in the languages section (no daily cap);
+  the front end's `attempt` UUID makes a retry pay once (ledger reason
+  `langue`). The anonymous `POST /v1/languages/events` does not change.
+- `GET /v1/rewards`: `brains.language_lesson`.
+
 ## [0.12.0] - 2026-12-26
 
 ### Added

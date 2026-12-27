@@ -63,7 +63,18 @@ the browser draws once (one person on two devices counts twice); no
 account, no IP address, no user agent. The posting origin must be in
 `CORS_ALLOWED_ORIGINS` (`https://pulsars.science` in production).
 
+## Brains
+
+A signed-in member also earns brains for a lesson finished
+(`contract/brains.md` §2): the front end gets a game token
+(`POST /v1/auth/token`) and posts `{language, level, attempt}` to
+`POST /v1/languages/me/lessons`, beside the anonymous event above, which it
+still sends. 5 brains a lesson, no daily cap; `attempt`, a UUID
+drawn once per lesson finished, makes a retry pay once. The two calls are
+not linked: the statistics stay anonymous.
+
 ## Later
 
 Progress of each member (words learnt, reviews) will live in `langues` too,
-behind a game token, like `/v1/game/me`.
+behind a game token, like `/v1/game/me`. Only the brains are tied to an
+account so far.

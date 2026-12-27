@@ -1820,6 +1820,54 @@ paths:
               schema: { $ref: '#/components/schemas/Problem' }
         '404': { $ref: '#/components/responses/NotFound' }
         '429': { $ref: '#/components/responses/RateLimited' }
+  /v1/languages/me/lessons:
+    post:
+      tags: [languages]
+      operationId: finishLanguageLesson
+      summary: Brains for a lesson a member finished in the languages section
+      description: |
+        Sent by the front end of `pulsars.science/langues` when a signed-in
+        member finishes a lesson, beside the anonymous
+        `POST /v1/languages/events` (`docs/contract/brains.md` §2): 5 brains
+        per lesson, no daily cap. `attempt` is a UUID
+        the front end draws once per lesson finished: the same attempt sent
+        again earns 0. Ledger reason `langue`, key `langue:<attempt>`.
+
+        Restricted CORS (the front ends' origins only). `403` for a guest's
+        token (no account). `Cache-Control: no-store`.
+      security: [{ gameToken: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [language, level, attempt]
+              properties:
+                language: { type: string, maxLength: 32, example: zh }
+                level: { type: string, maxLength: 32, example: hsk-1 }
+                attempt: { type: string, format: uuid }
+      responses:
+        '200':
+          description: What this lesson earned, and the balance after it
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [earned, brains]
+                properties:
+                  earned: { type: integer, enum: [0, 5], description: 0 for an attempt already paid. }
+                  brains: { type: integer, minimum: 0 }
+              example: { earned: 5, brains: 47 }
+        '400':
+          description: '`invalid-body` problem, with one entry per field at fault in `errors`.'
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '401': { description: Missing or invalid token. }
+        '403': { description: A guest's token, without an account. }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/RateLimited' }
   /v1/languages/admin/stats:
     get:
       tags: [languages]
@@ -4662,7 +4710,10 @@ paths:
       tags: [dashboard]
       operationId: getMyBrains
       summary: The member's brain movements, newest first
-      description: The movements of the dashboard, paginated by cursor. Any session.
+      description: |
+        The movements of the dashboard, paginated by cursor. Any session.
+        `reason` is the ledger's (`lecon`, `partie`, `victoire`, `saison`,
+        `casino`, `langue`), for the front end to name.
       parameters:
         - $ref: '#/components/parameters/SessionToken'
         - $ref: '#/components/parameters/Lang'
@@ -4728,7 +4779,7 @@ paths:
               example:
                 data:
                   xp: { lesson: 10, exercise: 8, course: 40, question: 4, answer: 4, accepted_answer: 12, game: 3, game_win: 5, game_daily_cap: 30 }
-                  brains: { lesson: 5, game: 2, victory: 3, game_daily_cap: 20 }
+                  brains: { lesson: 5, game: 2, victory: 3, game_daily_cap: 20, language_lesson: 5 }
 
   /v1/me/profile:
     get:
