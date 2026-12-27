@@ -6,6 +6,23 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-27
+
+### Added
+
+- Korean (`ko`) as a site language: accepted as a profile locale, as a
+  content language (`?lang=ko`), as a forum translation target and as a
+  target of `content translate`. Mail, game and flash messages have no
+  Korean text and fall back.
+- `POST /v1/languages/me/lessons`: a signed-in member (game token) earns 5
+  brains for each lesson finished in the languages section (no daily cap);
+  the front end's `attempt` UUID makes a retry pay once (ledger reason
+  `langue`). The anonymous `POST /v1/languages/events` does not change.
+- `POST /v1/admin/brains/grants`: an admin gives 1 to 100000 brains to an
+  account named by its pseudo (ledger reason `ajustement`, the admin's id
+  in the details).
+- `GET /v1/rewards`: `brains.language_lesson`.
+
 ## [0.12.0] - 2026-12-26
 
 ### Added
@@ -675,7 +692,8 @@ archive's `sql/`), `pg_hba.conf` and `/etc/pulsars-api/migrate.env`, then
 - `GET /healthz` answers 503 (`down`) until Laravel's JWKS has been loaded
   once.
 
-[Unreleased]: https://github.com/Pulsars-science/pulsars-api/compare/v0.12.0...HEAD
+[Unreleased]: https://github.com/Pulsars-science/pulsars-api/compare/v0.13.0...HEAD
+[0.13.0]: https://github.com/Pulsars-science/pulsars-api/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/Pulsars-science/pulsars-api/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/Pulsars-science/pulsars-api/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/Pulsars-science/pulsars-api/compare/v0.9.1...v0.10.0

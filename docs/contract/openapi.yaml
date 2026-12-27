@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Pulsars API
-  version: 0.12.0
+  version: 0.13.0
   summary: The back end of pulsars.science and its game server.
   description: |
     The API of https://pulsars.science. It owns the database and serves
@@ -349,7 +349,7 @@ paths:
                   chapter_count: 2
                   lesson_count: 4
                   exercise_count: 5
-                  available_langs: [fr, en, es, ru, zh]
+                  available_langs: [fr, en, es, ko, ru, zh]
                   published_at: '2026-08-17T09:27:34Z'
                   updated_at: '2026-08-17T09:27:34Z'
                   web_url: https://pulsars.science/cours/les-bases-du-calcul
@@ -1003,7 +1003,7 @@ paths:
                 email: { type: string, maxLength: 255 }
                 password: { type: string, minLength: 8, maxLength: 255 }
                 password_confirmation: { type: string }
-                locale: { type: [string, 'null'], enum: [fr, en, es, ru, zh, null] }
+                locale: { type: [string, 'null'], enum: [fr, en, es, ko, ru, zh, null] }
       responses:
         '201': { $ref: '#/components/responses/Opened' }
         '400': { $ref: '#/components/responses/InvalidBody' }
@@ -1088,7 +1088,7 @@ paths:
               type: object
               additionalProperties: false
               properties:
-                lang: { type: [string, 'null'], enum: [fr, en, es, ru, zh, null], description: The mail's language when the account has none. }
+                lang: { type: [string, 'null'], enum: [fr, en, es, ko, ru, zh, null], description: The mail's language when the account has none. }
       responses:
         '204':
           description: Sent, or nothing to send.
@@ -1144,7 +1144,7 @@ paths:
               additionalProperties: false
               properties:
                 email: { type: string }
-                lang: { type: [string, 'null'], enum: [fr, en, es, ru, zh, null] }
+                lang: { type: [string, 'null'], enum: [fr, en, es, ko, ru, zh, null] }
       responses:
         '204':
           description: Done (sent or not).
@@ -1818,6 +1818,54 @@ paths:
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+  /v1/languages/me/lessons:
+    post:
+      tags: [languages]
+      operationId: finishLanguageLesson
+      summary: Brains for a lesson a member finished in the languages section
+      description: |
+        Sent by the front end of `pulsars.science/langues` when a signed-in
+        member finishes a lesson, beside the anonymous
+        `POST /v1/languages/events` (`docs/contract/brains.md` §2): 5 brains
+        per lesson, no daily cap. `attempt` is a UUID
+        the front end draws once per lesson finished: the same attempt sent
+        again earns 0. Ledger reason `langue`, key `langue:<attempt>`.
+
+        Restricted CORS (the front ends' origins only). `403` for a guest's
+        token (no account). `Cache-Control: no-store`.
+      security: [{ gameToken: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [language, level, attempt]
+              properties:
+                language: { type: string, maxLength: 32, example: zh }
+                level: { type: string, maxLength: 32, example: hsk-1 }
+                attempt: { type: string, format: uuid }
+      responses:
+        '200':
+          description: What this lesson earned, and the balance after it
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [earned, brains]
+                properties:
+                  earned: { type: integer, enum: [0, 5], description: 0 for an attempt already paid. }
+                  brains: { type: integer, minimum: 0 }
+              example: { earned: 5, brains: 47 }
+        '400':
+          description: '`invalid-body` problem, with one entry per field at fault in `errors`.'
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '401': { description: Missing or invalid token. }
+        '403': { description: A guest's token, without an account. }
         '404': { $ref: '#/components/responses/NotFound' }
         '429': { $ref: '#/components/responses/RateLimited' }
   /v1/languages/admin/stats:
@@ -4252,6 +4300,54 @@ paths:
         '403': { $ref: '#/components/responses/AdminOnly' }
         '404': { $ref: '#/components/responses/NotFound' }
         '422': { $ref: '#/components/responses/InvalidFields' }
+  /v1/admin/brains/grants:
+    post:
+      tags: [admin]
+      operationId: grantAdminBrains
+      summary: Gives brains to an account
+      description: |
+        One ledger movement per call (`docs/contract/brains.md` §2): reason
+        `ajustement`, key `ajustement:<uuid>`, details `{"by": <admin id>}`.
+        The pseudo is matched exactly, else ignoring case when a single
+        account matches; `404` otherwise. Giving only: `amount` from 1 to
+        100000, else `400` `invalid-body`.
+      parameters:
+        - $ref: '#/components/parameters/SessionToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [pseudo, amount]
+              properties:
+                pseudo: { type: string, example: jikuji }
+                amount: { type: integer, minimum: 1, maximum: 100000, example: 50 }
+      responses:
+        '200':
+          description: The account's pseudo as stored, the amount given and its new balance
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [pseudo, amount, brains]
+                    properties:
+                      pseudo: { type: string }
+                      amount: { type: integer }
+                      brains: { type: integer }
+              example: { data: { pseudo: jikuji, amount: 50, brains: 92 } }
+        '400':
+          description: '`invalid-body` problem: a missing pseudo, or an amount that is not an integer from 1 to 100000 (code `out_of_range`).'
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '401': { $ref: '#/components/responses/SessionInvalid' }
+        '403': { $ref: '#/components/responses/AdminOnly' }
+        '404': { $ref: '#/components/responses/NotFound' }
   /v1/admin/reports:
     get:
       tags: [admin]
@@ -4662,7 +4758,10 @@ paths:
       tags: [dashboard]
       operationId: getMyBrains
       summary: The member's brain movements, newest first
-      description: The movements of the dashboard, paginated by cursor. Any session.
+      description: |
+        The movements of the dashboard, paginated by cursor. Any session.
+        `reason` is the ledger's (`lecon`, `partie`, `victoire`, `saison`,
+        `casino`, `langue`, `ajustement`), for the front end to name.
       parameters:
         - $ref: '#/components/parameters/SessionToken'
         - $ref: '#/components/parameters/Lang'
@@ -4728,7 +4827,7 @@ paths:
               example:
                 data:
                   xp: { lesson: 10, exercise: 8, course: 40, question: 4, answer: 4, accepted_answer: 12, game: 3, game_win: 5, game_daily_cap: 30 }
-                  brains: { lesson: 5, game: 2, victory: 3, game_daily_cap: 20 }
+                  brains: { lesson: 5, game: 2, victory: 3, game_daily_cap: 20, language_lesson: 5 }
 
   /v1/me/profile:
     get:
@@ -4844,7 +4943,7 @@ paths:
               required: [locale]
               additionalProperties: false
               properties:
-                locale: { type: string, enum: [fr, en, es, ru, zh] }
+                locale: { type: string, enum: [fr, en, es, ko, ru, zh] }
       responses:
         '204': { description: Saved. }
         '401': { $ref: '#/components/responses/SessionInvalid' }
@@ -5097,7 +5196,7 @@ paths:
                 license_custom: { type: string }
                 description: { type: string }
                 category: { type: string }
-                lang: { type: string, enum: [fr, en, es, ru, zh] }
+                lang: { type: string, enum: [fr, en, es, ko, ru, zh] }
                 file: { type: string, format: binary }
       responses:
         '201':
@@ -5584,7 +5683,7 @@ components:
             type: object
             additionalProperties: false
             properties:
-              lang: { type: string, enum: [en, es, fr, ru, zh] }
+              lang: { type: string, enum: [en, es, fr, ko, ru, zh] }
     ForumHide:
       required: true
       content:
@@ -5900,7 +5999,7 @@ components:
             chapter_count: 2
             lesson_count: 4
             exercise_count: 5
-            available_langs: [fr, en, es, ru, zh]
+            available_langs: [fr, en, es, ko, ru, zh]
             published_at: '2026-08-17T09:27:34Z'
             updated_at: '2026-08-17T09:27:34Z'
             web_url: https://pulsars.science/cours/les-bases-du-calcul
@@ -6034,7 +6133,7 @@ components:
   schemas:
     LangCode:
       type: string
-      enum: [fr, en, es, ru, zh]
+      enum: [fr, en, es, ko, ru, zh]
     Difficulty:
       type: string
       enum: [debutant, intermediaire, avance]
@@ -6081,7 +6180,7 @@ components:
         email: { type: string }
         email_verified: { type: boolean }
         onboarded: { type: boolean }
-        locale: { type: [string, 'null'], enum: [fr, en, es, ru, zh, null] }
+        locale: { type: [string, 'null'], enum: [fr, en, es, ko, ru, zh, null] }
     Session:
       type: object
       required: [token, expires_at, remember]
@@ -6904,7 +7003,7 @@ components:
         title: { type: [string, 'null'], description: Null for an answer. }
         body_md: { type: string }
         source_lang: { type: [string, 'null'], description: What DeepL detected, lower case., example: en }
-        target_lang: { type: string, enum: [en, es, fr, ru, zh] }
+        target_lang: { type: string, enum: [en, es, fr, ko, ru, zh] }
         cached: { type: boolean, description: Served from the stored translation of the same text. }
     MemberRole:
       allOf:

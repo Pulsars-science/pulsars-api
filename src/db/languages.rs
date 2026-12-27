@@ -209,6 +209,24 @@ pub async fn exercises(
     .await
 }
 
+/// Whether the published language `code` has the level `slug`: the rows
+/// [`record_event`] accepts.
+pub async fn level_published(
+    conn: &mut sqlx::PgConnection,
+    code: &str,
+    slug: &str,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM langues.levels l
+                          JOIN langues.languages g ON g.code = l.language_code AND g.published
+                         WHERE l.language_code = $1 AND l.slug = $2)",
+    )
+    .bind(code)
+    .bind(slug)
+    .fetch_one(conn)
+    .await
+}
+
 /// A learner's event (`POST /v1/languages/events`), already validated.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
