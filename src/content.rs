@@ -116,6 +116,25 @@ pub fn options(data: Option<&Value>) -> Vec<(String, String)> {
         .unwrap_or_default()
 }
 
+/// The two columns of a `paires` exercise, `(key, id, text)` with the key
+/// (`gauche` or `droite`) the translation stores them under, from `donnees`.
+pub fn pair_texts(data: Option<&Value>) -> Vec<(&'static str, String, String)> {
+    ["gauche", "droite"]
+        .into_iter()
+        .flat_map(|side| {
+            data.and_then(|d| d.get(side))
+                .and_then(Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .map(|o| (side, scalar(o.get("id")), scalar(o.get("texte"))))
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default()
+        })
+        .collect()
+}
+
 /// PHP's `(string)` of a JSON scalar.
 fn scalar(value: Option<&Value>) -> String {
     match value {
@@ -139,18 +158,28 @@ pub fn source_hash(fields: &[Option<String>], qcm_options: &[(String, String)]) 
         .collect()
 }
 
-/// One element to translate or fix: its fields, and its QCM options.
+/// One element to translate or fix: its fields, and its QCM options or its
+/// pairs.
 #[derive(Debug, Clone)]
 struct Element {
     fields: Vec<Option<String>>,
     data: Option<Value>,
     qcm: bool,
+    pairs: bool,
 }
 
 impl Element {
+    /// The hash of what a translation was made from: the fields, then the
+    /// QCM's options, or the pairs' texts (as options named `gauche:<id>`
+    /// and `droite:<id>`).
     fn hash(&self) -> String {
         let options = if self.qcm {
             options(self.data.as_ref())
+        } else if self.pairs {
+            pair_texts(self.data.as_ref())
+                .into_iter()
+                .map(|(side, id, text)| (format!("{side}:{id}"), text))
+                .collect()
         } else {
             Vec::new()
         };
@@ -169,19 +198,25 @@ async fn load(
         .map(|f| format!("{f}::text"))
         .collect::<Vec<_>>()
         .join(", ");
-    let (data, qcm) = if kind.morph == "exercise" {
-        ("donnees::jsonb", "type = 'qcm'")
+    let (data, qcm, pairs) = if kind.morph == "exercise" {
+        ("donnees::jsonb", "type = 'qcm'", "type = 'paires'")
     } else {
-        ("NULL::jsonb", "false")
+        ("NULL::jsonb", "false", "false")
     };
-    let row: Option<(Vec<Option<String>>, Option<Value>, bool)> = sqlx::query_as(sql!(
-        "SELECT ARRAY[{fields}], {data}, {qcm} FROM {} WHERE id = $1",
+    #[allow(clippy::type_complexity)]
+    let row: Option<(Vec<Option<String>>, Option<Value>, bool, bool)> = sqlx::query_as(sql!(
+        "SELECT ARRAY[{fields}], {data}, {qcm}, {pairs} FROM {} WHERE id = $1",
         kind.table
     ))
     .bind(id)
     .fetch_optional(db)
     .await?;
-    Ok(row.map(|(fields, data, qcm)| Element { fields, data, qcm }))
+    Ok(row.map(|(fields, data, qcm, pairs)| Element {
+        fields,
+        data,
+        qcm,
+        pairs,
+    }))
 }
 
 // --- check ------------------------------------------------------------------
@@ -422,6 +457,72 @@ pub async fn check(pool: &PgPool, lang: &str) -> Result<Check, sqlx::Error> {
                         if ids.iter().any(|id| !keys.contains(id)) {
                             problem(format!("{label}: options not translated in {lang}."));
                         }
+                    }
+                }
+                "paires" => {
+                    let texts = pair_texts(data.as_ref());
+                    let ids = |wanted: &str| -> Vec<&String> {
+                        texts
+                            .iter()
+                            .filter(|(side, _, _)| *side == wanted)
+                            .map(|(_, id, _)| id)
+                            .collect()
+                    };
+                    let (left, right) = (ids("gauche"), ids("droite"));
+                    let key = data
+                        .as_ref()
+                        .and_then(|d| d.get("correctes"))
+                        .and_then(Value::as_object);
+                    let distinct = |ids: &[&String]| {
+                        ids.iter().collect::<HashSet<_>>().len() == ids.len()
+                            && ids.iter().all(|id| !id.is_empty())
+                    };
+                    // Every left id has one right id, and no two the same:
+                    // else a learner could not tell which one is meant.
+                    let complete = key.is_some_and(|key| {
+                        key.len() == left.len()
+                            && left.iter().all(|id| {
+                                key.get(id.as_str())
+                                    .and_then(Value::as_str)
+                                    .is_some_and(|r| right.iter().any(|id| id.as_str() == r))
+                            })
+                            && key.values().collect::<HashSet<_>>().len() == key.len()
+                    });
+                    if left.len() < 2 || !distinct(&left) || !distinct(&right) || !complete {
+                        problem(format!(
+                            "{label}: pairs missing, repeated or without their right side."
+                        ));
+                    }
+                    if texts.iter().any(|(_, _, text)| text.trim().is_empty()) {
+                        problem(format!("{label}: an empty text among the pairs."));
+                    }
+                    if let Some(translation) = translation
+                        && written_in != lang
+                    {
+                        let missing = texts.iter().any(|(side, id, _)| {
+                            translation
+                                .get(side)
+                                .and_then(|column| column.get(id))
+                                .and_then(Value::as_str)
+                                .is_none_or(|text| text.trim().is_empty())
+                        });
+                        if missing {
+                            problem(format!("{label}: pairs not translated in {lang}."));
+                        }
+                    }
+                }
+                "code" => {
+                    let outputs = strings(data.as_ref().and_then(|d| d.get("sorties")));
+                    if outputs.is_empty() || outputs.iter().any(|o| o.trim().is_empty()) {
+                        problem(format!("{label}: no expected output."));
+                    }
+                    let language = data
+                        .as_ref()
+                        .and_then(|d| d.get("langage"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("python");
+                    if language != "python" {
+                        problem(format!("{label}: '{language}' cannot be run by the site."));
                     }
                 }
                 "reponse_courte" => {
@@ -845,6 +946,24 @@ async fn translate_one(
             translated.insert(option, Value::String(text));
         }
         champs.insert("options".to_owned(), Value::Object(translated));
+    }
+    // Pairs: both columns, never which goes with which.
+    if element.pairs {
+        let mut sides: HashMap<&'static str, Map<String, Value>> = HashMap::new();
+        for (side, id, text) in pair_texts(element.data.as_ref()) {
+            let text = if text.trim().is_empty() {
+                text
+            } else {
+                deepl.translate_markdown(&text, lang).await?
+            };
+            sides
+                .entry(side)
+                .or_default()
+                .insert(id, Value::String(text));
+        }
+        for (side, column) in sides {
+            champs.insert(side.to_owned(), Value::Object(column));
+        }
     }
     sqlx::query(
         "INSERT INTO contenu.contenu_translations (traduisible_type, traduisible_id, langue, champs,

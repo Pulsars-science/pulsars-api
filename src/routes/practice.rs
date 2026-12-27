@@ -10,9 +10,13 @@
 //!   once they tried;
 //! - `POST /v1/exercises/{id}/attempts`: an answer, graded here. The
 //!   expected answers never leave the API; the solution comes with the
-//!   result.
+//!   result. A program (`code`) runs in the learner's browser: the API
+//!   grades the output the site sends with it, which is as trustworthy as
+//!   the learner, like every answer here once the solution is shown.
 //!
 //! The statement itself is `GET /v1/exercises/{id}`, public and cached.
+
+use std::collections::BTreeMap;
 
 use axum::extract::{OriginalUri, Path, RawQuery, State};
 use axum::http::StatusCode;
@@ -41,6 +45,12 @@ pub const EXERCISE_XP: i32 = 8;
 const PER_PAGE: u32 = 24;
 
 const STATES: &[&str] = &["todo", "new", "solved"];
+
+/// Longest program, and longest output, of a `code` attempt.
+const CODE_MAX_CHARS: usize = 20_000;
+
+/// Most pairs an attempt may hold.
+const PAIRS_MAX: usize = 50;
 
 // --- Grading (`CorrecteurExercice`) ------------------------------------------
 
@@ -81,6 +91,41 @@ pub fn grade_qcm(correct: &[String], chosen: &[String]) -> bool {
 pub fn grade_short(accepted: &[String], answer: &str) -> bool {
     let answer = normalize(answer);
     !answer.is_empty() && accepted.iter().any(|a| normalize(a) == answer)
+}
+
+/// Pairs are right when every left id of the key got its right id, and
+/// nothing else was sent.
+pub fn grade_pairs(correct: Option<&Value>, chosen: &BTreeMap<String, String>) -> bool {
+    let Some(Value::Object(correct)) = correct else {
+        return false;
+    };
+    !correct.is_empty()
+        && correct.len() == chosen.len()
+        && correct
+            .iter()
+            .all(|(left, right)| chosen.get(left).is_some_and(|c| *c == strval(right)))
+}
+
+/// What a program printed, as compared: line ends, spaces at the end of a
+/// line and empty lines at both ends do not count.
+pub fn normalize_output(output: &str) -> String {
+    let lines: Vec<&str> = output.lines().map(str::trim_end).collect();
+    let first = lines
+        .iter()
+        .position(|l| !l.is_empty())
+        .unwrap_or(lines.len());
+    let last = lines
+        .iter()
+        .rposition(|l| !l.is_empty())
+        .map_or(first, |i| i + 1);
+    lines[first..last].join("\n")
+}
+
+/// A program is right when what it printed is one of the accepted outputs.
+/// One that printed nothing never is.
+pub fn grade_output(accepted: &[String], output: &str) -> bool {
+    let output = normalize_output(output);
+    !output.is_empty() && accepted.iter().any(|a| normalize_output(a) == output)
 }
 
 /// Cyrillic (lower case) to Latin, for the comparison only.
@@ -223,9 +268,14 @@ pub struct AttemptResult {
 
 /// The stored answer (Laravel's keys) as the API shows it.
 fn shown_answer(stored: Value) -> Value {
-    match stored.get("texte") {
-        Some(text) => json!({"text": text}),
-        None => json!({"options": stored.get("options").cloned().unwrap_or(json!([]))}),
+    if let Some(text) = stored.get("texte") {
+        json!({"text": text})
+    } else if let Some(pairs) = stored.get("paires") {
+        json!({"pairs": pairs})
+    } else if let Some(code) = stored.get("code") {
+        json!({"code": code, "output": stored.get("sortie").cloned().unwrap_or(json!(""))})
+    } else {
+        json!({"options": stored.get("options").cloned().unwrap_or(json!([]))})
     }
 }
 
@@ -279,6 +329,8 @@ pub async fn mine(
 }
 
 /// `POST /v1/exercises/{id}/attempts`: `{"options": [...]}` for a QCM,
+/// `{"pairs": {"<left id>": "<right id>"}}` for pairs, `{"code": "...",
+/// "output": "..."}` for a program (what it printed when the site ran it),
 /// `{"text": "..."}` otherwise.
 pub async fn attempt(
     State(state): State<AppState>,
@@ -295,6 +347,17 @@ pub async fn attempt(
             let options = options(body.get("options"))?;
             let right = grade_qcm(&strings(key.correct.as_ref().map(|j| &j.0)), &options);
             (json!({"options": options}), Some(right))
+        }
+        "paires" => {
+            let pairs = pairs(body.get("pairs"))?;
+            let right = grade_pairs(key.correct.as_ref().map(|j| &j.0), &pairs);
+            (json!({"paires": pairs}), Some(right))
+        }
+        "code" => {
+            let code = text_field("code", body.get("code"), CODE_MAX_CHARS, true)?;
+            let output = text_field("output", body.get("output"), CODE_MAX_CHARS, false)?;
+            let right = grade_output(&strings(key.outputs.as_ref().map(|j| &j.0)), &output);
+            (json!({"code": code, "sortie": output}), Some(right))
         }
         kind => {
             let max = if kind == "reponse_courte" { 500 } else { 5000 };
@@ -369,6 +432,65 @@ fn options(value: Option<&Value>) -> Result<Vec<String>, ApiError> {
             }
         })
         .collect()
+}
+
+/// `pairs`: an object of at most [`PAIRS_MAX`] entries, the right id chosen
+/// for each left id, each at most 50 characters.
+fn pairs(value: Option<&Value>) -> Result<BTreeMap<String, String>, ApiError> {
+    let map = match value {
+        None | Some(Value::Null) => return Err(field("pairs", "required", "is required")),
+        Some(Value::Object(map)) if map.is_empty() => {
+            return Err(field("pairs", "required", "is required"));
+        }
+        Some(Value::Object(map)) if map.len() > PAIRS_MAX => {
+            return Err(field("pairs", "too_many", "holds too many pairs"));
+        }
+        Some(Value::Object(map)) => map,
+        Some(_) => return Err(field("pairs", "invalid", "must be an object")),
+    };
+    map.iter()
+        .map(|(left, right)| {
+            let pointer = format!("pairs/{left}");
+            if left.trim().is_empty() || left.chars().count() > 50 {
+                return Err(field("pairs", "invalid", "has an invalid key"));
+            }
+            match right {
+                Value::String(s) if s.trim().is_empty() => {
+                    Err(field(&pointer, "required", "is required"))
+                }
+                Value::String(s) if s.trim().chars().count() > 50 => {
+                    Err(field(&pointer, "too_long", "must be at most 50 characters"))
+                }
+                Value::String(s) => Ok((left.trim().to_owned(), s.trim().to_owned())),
+                _ => Err(field(&pointer, "invalid", "must be a string")),
+            }
+        })
+        .collect()
+}
+
+/// A string field of at most `max` characters, as sent (a program's
+/// indentation and an output's line breaks count); `required` refuses a
+/// blank one.
+fn text_field(
+    name: &str,
+    value: Option<&Value>,
+    max: usize,
+    required: bool,
+) -> Result<String, ApiError> {
+    match value {
+        Some(Value::String(s)) if s.chars().count() > max => Err(field(
+            name,
+            "too_long",
+            &format!("must be at most {max} characters"),
+        )),
+        Some(Value::String(s)) if required && s.trim().is_empty() => {
+            Err(field(name, "required", "is required"))
+        }
+        Some(Value::String(s)) => Ok(s.clone()),
+        None | Some(Value::Null) if !required => Ok(String::new()),
+        None | Some(Value::Null) => Err(field(name, "required", "is required")),
+        Some(_) => Err(field(name, "invalid", "must be a string")),
+    }
 }
 
 /// `text`: required, at most `max` characters once trimmed.
@@ -596,6 +718,45 @@ mod tests {
         assert!(grade_short(&s(&["3a+3"]), "3a + 3"));
         assert!(!grade_short(&s(&["3/4"]), "34"));
         assert!(grade_short(&s(&["52 euros"]), "52euros!"));
+    }
+
+    #[test]
+    fn pairs_need_every_left_id_with_its_right_id() {
+        let key = json!({"g1": "d2", "g2": "d1"});
+        let chosen = |items: &[(&str, &str)]| {
+            items
+                .iter()
+                .map(|&(l, r)| (l.to_owned(), r.to_owned()))
+                .collect::<BTreeMap<_, _>>()
+        };
+        assert!(grade_pairs(
+            Some(&key),
+            &chosen(&[("g1", "d2"), ("g2", "d1")])
+        ));
+        assert!(!grade_pairs(
+            Some(&key),
+            &chosen(&[("g1", "d1"), ("g2", "d2")])
+        ));
+        assert!(!grade_pairs(Some(&key), &chosen(&[("g1", "d2")])));
+        assert!(!grade_pairs(
+            Some(&key),
+            &chosen(&[("g1", "d2"), ("g2", "d1"), ("g3", "d3")])
+        ));
+        assert!(!grade_pairs(None, &chosen(&[("g1", "d2")])));
+        assert!(!grade_pairs(Some(&json!({})), &chosen(&[])));
+    }
+
+    #[test]
+    fn outputs_ignore_line_ends_and_trailing_spaces() {
+        let accepted = s(&["0.5\n1.25"]);
+        for output in ["0.5\n1.25", "0.5\n1.25\n", "\n0.5  \r\n1.25\n\n"] {
+            assert!(grade_output(&accepted, output), "{output:?}");
+        }
+        assert!(!grade_output(&accepted, "0.5 1.25"));
+        assert!(!grade_output(&accepted, " 0.5\n1.25"));
+        assert!(!grade_output(&accepted, ""));
+        assert!(!grade_output(&s(&[""]), ""));
+        assert_eq!(normalize_output("\n\n"), "");
     }
 
     #[test]

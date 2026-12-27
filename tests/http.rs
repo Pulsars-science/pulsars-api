@@ -1073,6 +1073,8 @@ async fn exercises_never_carry_their_answer() {
                 {"id": "d", "text": "4"},
             ],
             "multiple": false,
+            "pairs": null,
+            "code": null,
             "position": 1,
             "chapter": {"position": 1, "title": "L'ordre des opérations", "lang": "fr"},
             "course": {"slug": "les-bases-du-calcul", "title": "Les bases du calcul",

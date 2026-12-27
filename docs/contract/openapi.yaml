@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Pulsars API
-  version: 0.14.0
+  version: 0.15.0
   summary: The back end of pulsars.science and its game server.
   description: |
     The API of https://pulsars.science. It owns the database and serves
@@ -105,6 +105,11 @@ tags:
       Flash duels (`docs/game-protocol.md`). Matches themselves run over the
       WebSocket `GET /v1/game/ws` (protocol §3), which is not described
       here.
+  - name: certifications
+    description: |
+      Certifications, the member's standing on them, and the signed
+      certificates (`docs/contract/certifications.md`). Called by the site
+      from its server.
   - name: members
     description: |
       Public profiles and the pseudo search (`ProfilPublicController`), and
@@ -4405,6 +4410,201 @@ paths:
               schema: { $ref: '#/components/schemas/Problem' }
         '401': { $ref: '#/components/responses/SessionInvalid' }
         '403': { $ref: '#/components/responses/AdminOnly' }
+  /v1/admin/certifications:
+    get:
+      tags: [admin]
+      operationId: listAdminCertifications
+      summary: Every certification, drafts included
+      description: Oldest first.
+      parameters:
+        - $ref: '#/components/parameters/SessionToken'
+      responses:
+        '200':
+          description: The certifications
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/AdminCertification' }
+        '401': { $ref: '#/components/responses/SessionInvalid' }
+        '403': { $ref: '#/components/responses/AdminOnly' }
+    post:
+      tags: [admin]
+      operationId: createAdminCertification
+      summary: Creates a certification, as a draft
+      description: Its slug comes from its French title and never changes afterwards (certificates sign it).
+      parameters:
+        - $ref: '#/components/parameters/SessionToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AdminCertificationBody' }
+      responses:
+        '201':
+          description: The certification
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: '#/components/schemas/AdminCertificationDetail' }
+        '401': { $ref: '#/components/responses/SessionInvalid' }
+        '403': { $ref: '#/components/responses/AdminOnly' }
+        '422': { $ref: '#/components/responses/InvalidFields' }
+  /v1/admin/certifications/{slug}:
+    get:
+      tags: [admin]
+      operationId: getAdminCertification
+      summary: A certification, its courses and the certificates taken
+      parameters:
+        - $ref: '#/components/parameters/SessionToken'
+        - $ref: '#/components/parameters/AdminSlug'
+      responses:
+        '200':
+          description: The certification
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: '#/components/schemas/AdminCertificationDetail' }
+        '401': { $ref: '#/components/responses/SessionInvalid' }
+        '403': { $ref: '#/components/responses/AdminOnly' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    put:
+      tags: [admin]
+      operationId: updateAdminCertification
+      summary: Replaces the texts, the threshold and the courses of a certification
+      parameters:
+        - $ref: '#/components/parameters/SessionToken'
+        - $ref: '#/components/parameters/AdminSlug'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AdminCertificationBody' }
+      responses:
+        '200':
+          description: The certification as stored
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: '#/components/schemas/AdminCertificationDetail' }
+        '401': { $ref: '#/components/responses/SessionInvalid' }
+        '403': { $ref: '#/components/responses/AdminOnly' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/InvalidFields' }
+    delete:
+      tags: [admin]
+      operationId: deleteAdminCertification
+      summary: Deletes a certification nobody took
+      parameters:
+        - $ref: '#/components/parameters/SessionToken'
+        - $ref: '#/components/parameters/AdminSlug'
+      responses:
+        '204': { description: Deleted }
+        '401': { $ref: '#/components/responses/SessionInvalid' }
+        '403': { $ref: '#/components/responses/AdminOnly' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: '`conflict` problem, `reason: has_certificates`: members took its certificate; unpublish it instead.'
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+  /v1/admin/certifications/{slug}/publish:
+    post:
+      tags: [admin]
+      operationId: publishAdminCertification
+      summary: Publishes a certification
+      parameters:
+        - $ref: '#/components/parameters/SessionToken'
+        - $ref: '#/components/parameters/AdminSlug'
+      responses:
+        '200':
+          description: The certification, published
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: '#/components/schemas/AdminCertification' }
+        '401': { $ref: '#/components/responses/SessionInvalid' }
+        '403': { $ref: '#/components/responses/AdminOnly' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422':
+          description: '`invalid-fields` problem, code `no_courses`: none of its courses is published.'
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+  /v1/admin/certifications/{slug}/unpublish:
+    post:
+      tags: [admin]
+      operationId: unpublishAdminCertification
+      summary: Takes a certification back to a draft
+      description: The certificates taken stay valid.
+      parameters:
+        - $ref: '#/components/parameters/SessionToken'
+        - $ref: '#/components/parameters/AdminSlug'
+      responses:
+        '200':
+          description: The certification, a draft again
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: '#/components/schemas/AdminCertification' }
+        '401': { $ref: '#/components/responses/SessionInvalid' }
+        '403': { $ref: '#/components/responses/AdminOnly' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /v1/admin/certificates/{code}/revocation:
+    put:
+      tags: [admin]
+      operationId: revokeAdminCertificate
+      summary: Revokes a certificate
+      description: Shown as revoked from now on, with the reason. Revoked again, the first date stays and the reason is replaced.
+      parameters:
+        - $ref: '#/components/parameters/SessionToken'
+        - { name: code, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties:
+                reason: { type: string, minLength: 3, maxLength: 300 }
+      responses:
+        '204': { description: Revoked }
+        '401': { $ref: '#/components/responses/SessionInvalid' }
+        '403': { $ref: '#/components/responses/AdminOnly' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/InvalidFields' }
+    delete:
+      tags: [admin]
+      operationId: restoreAdminCertificate
+      summary: Makes a revoked certificate valid again
+      parameters:
+        - $ref: '#/components/parameters/SessionToken'
+        - { name: code, in: path, required: true, schema: { type: string } }
+      responses:
+        '204': { description: Valid again }
+        '401': { $ref: '#/components/responses/SessionInvalid' }
+        '403': { $ref: '#/components/responses/AdminOnly' }
+        '404': { $ref: '#/components/responses/NotFound' }
   /v1/admin/reports:
     get:
       tags: [admin]
@@ -4673,6 +4873,15 @@ paths:
         Body: `{"options": [...]}` (QCM: at least one, each at most 50
         characters) or `{"text": "..."}` (short answer: at most 500; free
         answer: at most 5000), trimmed.
+
+        Pairs: `{"pairs": {"<left id>": "<right id>"}}` (at most 50), right
+        when every left id got its right id and nothing else was sent. A
+        program: `{"code": "...", "output": "..."}` (at most 20000 characters
+        each), the code and what it printed when the site ran it in the
+        learner's browser; right when the output is one of those expected,
+        line ends, spaces at the end of a line and empty lines at both ends
+        not counting. The API does not run the code: this is as trustworthy
+        as the learner, like any answer once the solution is shown.
       parameters:
         - $ref: '#/components/parameters/SessionToken'
         - { name: id, in: path, required: true, schema: { type: integer } }
@@ -4686,6 +4895,9 @@ paths:
               properties:
                 options: { type: array, minItems: 1, items: { type: string, maxLength: 50 } }
                 text: { type: string, maxLength: 5000 }
+                pairs: { type: object, maxProperties: 50, additionalProperties: { type: string, maxLength: 50 } }
+                code: { type: string, maxLength: 20000 }
+                output: { type: string, maxLength: 20000 }
       responses:
         '201':
           description: Graded
@@ -4698,6 +4910,158 @@ paths:
         '403': { description: Address not verified or welcome steps not done. }
         '404': { $ref: '#/components/responses/NotFound' }
         '422': { $ref: '#/components/responses/InvalidFields' }
+
+  /v1/certifications:
+    get:
+      tags: [certifications]
+      operationId: listCertifications
+      summary: The published certifications
+      description: Oldest first. Not cached (`no-store`).
+      parameters:
+        - $ref: '#/components/parameters/Lang'
+      responses:
+        '200':
+          description: The certifications
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/Certification' }
+
+  /v1/certifications/{slug}:
+    get:
+      tags: [certifications]
+      operationId: getCertification
+      summary: A certification, its courses and the member's standing
+      description: |
+        `progress` is null for a visitor. A member is `eligible` once every
+        published course of the certification is completed (all its lessons)
+        and `exercises_required` of its graded exercises are solved.
+      parameters:
+        - $ref: '#/components/parameters/OptionalSessionToken'
+        - { name: slug, in: path, required: true, schema: { type: string } }
+        - $ref: '#/components/parameters/Lang'
+      responses:
+        '200':
+          description: The certification
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: '#/components/schemas/CertificationDetail' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /v1/certifications/{slug}/certificate:
+    post:
+      tags: [certifications]
+      operationId: takeCertificate
+      summary: Take the certificate of a certification
+      description: |
+        Signs and stores the member's certificate, under the name sent (2 to
+        80 characters, on one line). A member has one certificate per
+        certification: asked again, the one they have comes back (`200`),
+        its name unchanged. Verified members.
+      parameters:
+        - $ref: '#/components/parameters/SessionToken'
+        - { name: slug, in: path, required: true, schema: { type: string } }
+        - $ref: '#/components/parameters/Lang'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string, minLength: 2, maxLength: 80 }
+            example: { name: Ada Lovelace }
+      responses:
+        '200':
+          description: The certificate the member already had
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: '#/components/schemas/Certificate' }
+        '201':
+          description: The certificate, just signed
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: '#/components/schemas/Certificate' }
+        '401': { $ref: '#/components/responses/SessionInvalid' }
+        '403': { description: Address not verified or welcome steps not done. }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: '`conflict` problem, `reason: not_eligible`: a course is not completed or too few exercises are solved.'
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '422': { $ref: '#/components/responses/InvalidFields' }
+        '503':
+          description: 'No signing key is configured (`reason: not_configured`).'
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+
+  /v1/me/certificates:
+    get:
+      tags: [certifications]
+      operationId: listMyCertificates
+      summary: The member's certificates
+      description: Last taken first.
+      parameters:
+        - $ref: '#/components/parameters/SessionToken'
+        - $ref: '#/components/parameters/Lang'
+      responses:
+        '200':
+          description: The certificates
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/Certificate' }
+        '401': { $ref: '#/components/responses/SessionInvalid' }
+
+  /v1/certificates/{code}:
+    get:
+      tags: [certifications]
+      operationId: verifyCertificate
+      summary: A certificate, for whoever holds its code
+      description: |
+        The page a certificate's QR code leads to. The code is read without
+        its dashes and in any case. `status` says whether it was revoked,
+        `signature.check` whether its signature still matches what is
+        stored.
+      parameters:
+        - { name: code, in: path, required: true, schema: { type: string } }
+        - $ref: '#/components/parameters/Lang'
+      responses:
+        '200':
+          description: The certificate
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { $ref: '#/components/schemas/Certificate' }
+        '404': { $ref: '#/components/responses/NotFound' }
 
   /v1/exercises/catalog:
     get:
@@ -4717,7 +5081,7 @@ paths:
         - $ref: '#/components/parameters/Lang'
         - { name: q, in: query, schema: { type: string, maxLength: 100 } }
         - { name: subject, in: query, schema: { type: string } }
-        - { name: type, in: query, schema: { type: string, enum: [qcm, reponse_courte, reponse_libre] } }
+        - { name: type, in: query, schema: { type: string, enum: [qcm, reponse_courte, reponse_libre, paires, code] } }
         - { name: difficulty, in: query, schema: { type: string, enum: [debutant, intermediaire, avance] } }
         - { name: state, in: query, schema: { type: string, enum: [todo, new, solved] } }
         - { name: page, in: query, schema: { type: integer, minimum: 1, default: 1 } }
@@ -6285,11 +6649,12 @@ components:
       description: Normalised from the free tags `collège`/`college`, `lycée`/`lycee`, `supérieur`.
     ExerciseType:
       type: string
-      enum: [qcm, reponse_courte, reponse_libre]
+      enum: [qcm, reponse_courte, reponse_libre, paires, code]
       description: |
-        `App\Enums\TypeExercice`. `qcm` and `reponse_courte` are graded by the
-        server; `reponse_libre` is never auto-graded (the learner compares
-        with the solution).
+        `App\Enums\TypeExercice`, plus `paires` (two columns to match) and
+        `code` (a program to write, run by the site in the learner's
+        browser). All are graded by the server but `reponse_libre`, never
+        auto-graded (the learner compares with the solution).
     ExamType:
       type: string
       enum: [brevet, bac, blanc, concours]
@@ -6578,9 +6943,10 @@ components:
       type: object
       description: |
         Never contains the answer. Excluded on purpose: `solution_md`,
-        `donnees.correctes` (QCM), `donnees.acceptees` (short answer), and the
-        English translation of `solution_md`.
-      required: [id, lang, type, title, question_md, options, multiple, position, chapter, course, web_url]
+        `donnees.correctes` (QCM, pairs), `donnees.acceptees` (short answer),
+        `donnees.sorties` (program), and the English translation of
+        `solution_md`.
+      required: [id, lang, type, title, question_md, options, multiple, pairs, code, position, chapter, course, web_url]
       properties:
         id: { type: integer }
         lang: { $ref: '#/components/schemas/LangCode' }
@@ -6607,6 +6973,35 @@ components:
             QCM only: true when more than one option is correct (checkboxes
             rather than radio buttons). This is a deliberate, small hint that
             the website already gives. Null for other types.
+        pairs:
+          description: |
+            `paires` only: the two columns to match, each in the order to
+            show it (the right one is stored shuffled), translated text by
+            text; null for other types. Which right item goes with which
+            left one is never sent.
+          oneOf:
+            - type: object
+              required: [left, right]
+              properties:
+                left:
+                  type: array
+                  items: { $ref: '#/components/schemas/PairItem' }
+                right:
+                  type: array
+                  items: { $ref: '#/components/schemas/PairItem' }
+            - type: 'null'
+        code:
+          description: |
+            `code` only: the language (`python`) and the code the learner
+            starts from; null for other types. The output expected is never
+            sent.
+          oneOf:
+            - type: object
+              required: [language, starter]
+              properties:
+                language: { type: string, enum: [python] }
+                starter: { type: string }
+            - type: 'null'
         position: { type: integer }
         chapter:
           type: object
@@ -6624,6 +7019,183 @@ components:
             lang: { $ref: '#/components/schemas/LangCode' }
             difficulty: { $ref: '#/components/schemas/Difficulty' }
         web_url: { type: string, format: uri }
+
+    PairItem:
+      type: object
+      required: [id, text]
+      properties:
+        id: { type: string }
+        text: { type: string }
+
+    Certification:
+      type: object
+      description: A published certification (`docs/contract/certifications.md`).
+      required: [slug, title, description, threshold, course_count, lesson_count, exercise_count, web_url]
+      properties:
+        slug: { type: string }
+        title: { type: string, description: In `lang`, else in English, else in French. }
+        description: { type: string }
+        threshold:
+          type: integer
+          minimum: 0
+          maximum: 100
+          description: Share of the graded exercises of the courses to solve, in percent.
+        course_count: { type: integer, description: Published courses only. }
+        lesson_count: { type: integer }
+        exercise_count: { type: integer }
+        web_url: { type: string, format: uri }
+
+    CertificationDetail:
+      allOf:
+        - $ref: '#/components/schemas/Certification'
+        - type: object
+          required: [courses, progress]
+          properties:
+            courses:
+              type: array
+              description: The published courses asked, in order.
+              items:
+                type: object
+                required: [slug, title, lang, difficulty, lesson_count, exercise_count, lessons_done, completed, web_url]
+                properties:
+                  slug: { type: string }
+                  title: { type: string }
+                  lang: { $ref: '#/components/schemas/LangCode' }
+                  difficulty: { $ref: '#/components/schemas/Difficulty' }
+                  lesson_count: { type: integer }
+                  exercise_count: { type: integer }
+                  lessons_done: { type: integer, description: The member's; 0 for a visitor. }
+                  completed: { type: boolean, description: Every lesson done (a course without lessons never is). }
+                  web_url: { type: string, format: uri }
+            progress:
+              description: The member's standing; null for a visitor.
+              oneOf:
+                - type: object
+                  required: [courses_completed, courses_total, exercises_solved, exercises_graded, exercises_required, eligible, certificate]
+                  properties:
+                    courses_completed: { type: integer }
+                    courses_total: { type: integer }
+                    exercises_solved: { type: integer }
+                    exercises_graded: { type: integer, description: 'Exercises the API grades (every type but `reponse_libre`), over every course.' }
+                    exercises_required: { type: integer, description: '`threshold` percent of `exercises_graded`, rounded up.' }
+                    eligible: { type: boolean, description: Every course completed and enough exercises solved. }
+                    certificate:
+                      oneOf:
+                        - $ref: '#/components/schemas/Certificate'
+                        - type: 'null'
+                - type: 'null'
+
+    Certificate:
+      type: object
+      description: |
+        A certificate a member took, and the result of checking its
+        signature (`docs/contract/certifications.md` §3).
+      required: [code, name, title, issued_at, status, revoked_at, revocation_reason, certification, signature, verify_url]
+      properties:
+        code: { type: string, pattern: '^[A-HJKMNP-Z2-9]{12}$', description: The public reference printed on the certificate. }
+        name: { type: string, description: The name the member asked for. }
+        title: { type: string, description: The certification's French title when the certificate was taken. }
+        issued_at: { type: string, format: date-time }
+        status: { type: string, enum: [valid, revoked] }
+        revoked_at: { type: [string, 'null'], format: date-time }
+        revocation_reason: { type: [string, 'null'] }
+        certification:
+          type: object
+          required: [slug, title]
+          properties:
+            slug: { type: string }
+            title: { type: string, description: Today's title, in `lang`. }
+        signature:
+          type: object
+          required: [algorithm, kid, value, message, check]
+          properties:
+            algorithm: { type: string, const: Ed25519 }
+            kid: { type: string, description: 'The key that signed, as `/.well-known/jwks.json` names it.' }
+            value: { type: string, description: The signature, base64url without padding. }
+            message: { type: string, description: The exact text signed (six lines). }
+            check:
+              type: string
+              enum: [valid, invalid, unknown_key]
+              description: '`unknown_key`: the API no longer signs with that key and cannot check.'
+        verify_url: { type: string, format: uri }
+
+    AdminCertification:
+      type: object
+      required: [id, slug, title, description, threshold, status, course_count, publishable, certificate_count, updated_at, web_url]
+      properties:
+        id: { type: integer }
+        slug: { type: string }
+        title: { $ref: '#/components/schemas/CertificationTexts' }
+        description: { $ref: '#/components/schemas/CertificationTexts' }
+        threshold: { type: integer, minimum: 0, maximum: 100 }
+        status: { type: string, enum: [brouillon, publie] }
+        course_count: { type: integer, description: Whatever their status. }
+        publishable: { type: boolean, description: At least one of its courses is published. }
+        certificate_count: { type: integer }
+        updated_at: { type: string, format: date-time }
+        web_url: { type: string, format: uri }
+
+    AdminCertificationDetail:
+      allOf:
+        - $ref: '#/components/schemas/AdminCertification'
+        - type: object
+          required: [courses, certificates]
+          properties:
+            courses:
+              type: array
+              items:
+                type: object
+                required: [slug, title, status, lesson_count, exercise_count]
+                properties:
+                  slug: { type: string }
+                  title: { type: string }
+                  status: { type: string, enum: [brouillon, publie, archive], description: Only a published course counts. }
+                  lesson_count: { type: integer }
+                  exercise_count: { type: integer }
+            certificates:
+              type: array
+              description: Last taken first.
+              items:
+                type: object
+                required: [code, name, pseudo, issued_at, revoked_at, revocation_reason, verify_url]
+                properties:
+                  code: { type: string }
+                  name: { type: string }
+                  pseudo: { type: string, description: The member who took it. }
+                  issued_at: { type: string, format: date-time }
+                  revoked_at: { type: [string, 'null'], format: date-time }
+                  revocation_reason: { type: [string, 'null'] }
+                  verify_url: { type: string, format: uri }
+
+    CertificationTexts:
+      type: object
+      description: One text per language; `fr` is required, a blank one is left out.
+      required: [fr]
+      properties:
+        fr: { type: string }
+        en: { type: string }
+        es: { type: string }
+        ko: { type: string }
+        ru: { type: string }
+        zh: { type: string }
+      additionalProperties: false
+
+    AdminCertificationBody:
+      type: object
+      required: [title, description, threshold]
+      properties:
+        title:
+          allOf: [{ $ref: '#/components/schemas/CertificationTexts' }]
+          description: 5 to 150 characters each, on one line.
+        description:
+          allOf: [{ $ref: '#/components/schemas/CertificationTexts' }]
+          description: 20 to 1000 characters each.
+        threshold: { type: integer, minimum: 0, maximum: 100 }
+        courses:
+          type: array
+          maxItems: 500
+          description: Slugs of the courses asked, in order; one sent twice counts once.
+          items: { type: string }
 
     ExamSummary:
       type: object

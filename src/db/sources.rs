@@ -141,6 +141,34 @@ macro_rules! published_exercises {
                          THEN jsonb_array_length(e.donnees::jsonb -> 'correctes') > 1
                          ELSE false END
                 END AS multiple,
+                -- Pairs to match: both columns, each in its stored order
+                -- (the right one is stored shuffled), never which goes with which.
+                CASE WHEN e.type = 'paires' THEN jsonb_build_object(
+                    'left', (
+                        SELECT coalesce(
+                            jsonb_agg(jsonb_build_object('id', o ->> 'id', 'text', o ->> 'texte')
+                                      ORDER BY n),
+                            '[]'::jsonb)
+                        FROM jsonb_array_elements(
+                            CASE WHEN jsonb_typeof(e.donnees::jsonb -> 'gauche') = 'array'
+                                 THEN e.donnees::jsonb -> 'gauche' ELSE '[]'::jsonb END
+                        ) WITH ORDINALITY AS side(o, n)),
+                    'right', (
+                        SELECT coalesce(
+                            jsonb_agg(jsonb_build_object('id', o ->> 'id', 'text', o ->> 'texte')
+                                      ORDER BY n),
+                            '[]'::jsonb)
+                        FROM jsonb_array_elements(
+                            CASE WHEN jsonb_typeof(e.donnees::jsonb -> 'droite') = 'array'
+                                 THEN e.donnees::jsonb -> 'droite' ELSE '[]'::jsonb END
+                        ) WITH ORDINALITY AS side(o, n))
+                ) END AS pairs,
+                -- A program to write: its language and the code to start
+                -- from, never the output expected.
+                CASE WHEN e.type = 'code' THEN jsonb_build_object(
+                    'language', coalesce(nullif(e.donnees::jsonb ->> 'langage', ''), 'python'),
+                    'starter', coalesce(e.donnees::jsonb ->> 'code_depart', '')
+                ) END AS code,
                 e.updated_at AT TIME ZONE 'UTC' AS updated_at
            FROM contenu.exercises e
            JOIN contenu.chapters ch ON ch.id = e.chapter_id
@@ -372,6 +400,8 @@ macro_rules! lesson_translations {
 /// QCM options: the translation stores `{"a": "...", "b": "..."}` under
 /// `options`; served like the exercise's options (same ids, same order),
 /// falling back option by option to the original text.
+/// Pairs the same way, under `gauche` and `droite`; a program's starting
+/// code under `code_depart` (its comments may be translated).
 macro_rules! exercise_translations {
     () => {
         concat!(
@@ -384,7 +414,27 @@ macro_rules! exercise_translations {
                                                 o ->> 'text')
                            ) ORDER BY n), '[]'::jsonb)
                     FROM jsonb_array_elements(e.options) WITH ORDINALITY AS opt(o, n)
-                ) END AS options
+                ) END AS options,
+                CASE WHEN e.pairs IS NOT NULL THEN jsonb_build_object(
+                    'left', (
+                        SELECT coalesce(jsonb_agg(jsonb_build_object(
+                                   'id', o ->> 'id',
+                                   'text', coalesce(nullif(t.champs -> 'gauche' ->> (o ->> 'id'), ''),
+                                                    o ->> 'text')
+                               ) ORDER BY n), '[]'::jsonb)
+                        FROM jsonb_array_elements(e.pairs -> 'left') WITH ORDINALITY AS side(o, n)),
+                    'right', (
+                        SELECT coalesce(jsonb_agg(jsonb_build_object(
+                                   'id', o ->> 'id',
+                                   'text', coalesce(nullif(t.champs -> 'droite' ->> (o ->> 'id'), ''),
+                                                    o ->> 'text')
+                               ) ORDER BY n), '[]'::jsonb)
+                        FROM jsonb_array_elements(e.pairs -> 'right') WITH ORDINALITY AS side(o, n))
+                ) END AS pairs,
+                CASE WHEN e.code IS NOT NULL THEN jsonb_build_object(
+                    'language', e.code ->> 'language',
+                    'starter', coalesce(nullif(t.champs ->> 'code_depart', ''), e.code ->> 'starter')
+                ) END AS code
            FROM ",
             translations!(
                 "exercise",
@@ -480,7 +530,8 @@ pub const SOURCES: &[(&str, &str)] = &[
 // --- Answers and corrections ------------------------------------------------
 
 /// The answer key of the exercises of published courses: the QCM's
-/// `correctes`, the short answers' `acceptees` and the solution. Read only
+/// `correctes` (for pairs, the right id of each left id), the short answers'
+/// `acceptees`, a program's expected `sorties` and the solution. Read only
 /// by `crate::db::practice`, to grade an attempt and to show the solution
 /// once the member tried.
 macro_rules! exercise_answers {
@@ -490,6 +541,7 @@ macro_rules! exercise_answers {
                 c.langue AS source_lang,
                 e.donnees::jsonb -> 'correctes' AS correct,
                 e.donnees::jsonb -> 'acceptees' AS accepted,
+                e.donnees::jsonb -> 'sorties' AS outputs,
                 e.solution_md
            FROM contenu.exercises e
            JOIN contenu.chapters ch ON ch.id = e.chapter_id

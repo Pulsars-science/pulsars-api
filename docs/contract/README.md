@@ -24,11 +24,12 @@ contract is fixed in the same change.
 | [`auth-jwt.md`](auth-jwt.md) | The game token: format, claims, issuing endpoint, the API's key and JWKS, errors |
 | [`database.md`](database.md) | Schemas, roles, who writes what (only the API), the views, what public content never shows |
 | [`brains.md`](brains.md) | The brains currency: ledger, earning, monthly duel seasons |
+| [`certifications.md`](certifications.md) | Certifications, who may take a certificate, what a certificate signs and how to check it |
 | [`game-design.md`](game-design.md) | Game rules decided by the product owner |
 
 Reading order for someone new to the API: this README, `database.md`,
 `openapi.yaml`, `auth-sessions.md`, `auth-jwt.md`, `brains.md`,
-`game-design.md`, then `docs/game-protocol.md`.
+`certifications.md`, `game-design.md`, then `docs/game-protocol.md`.
 
 ## Request flow
 

@@ -18,6 +18,7 @@ macro_rules! sql {
 }
 
 pub mod brains;
+pub mod certifications;
 pub mod containers;
 pub mod courses;
 pub mod dashboard;
