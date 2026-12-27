@@ -372,7 +372,7 @@ fn field(name: &str, code: &'static str, detail: &str) -> ApiError {
 }
 
 /// The name printed on a certificate: 2 to 80 characters on one line.
-fn holder_name(value: Option<&str>) -> Result<String, ApiError> {
+pub(crate) fn holder_name(value: Option<&str>) -> Result<String, ApiError> {
     let name = one_line(value.unwrap_or_default());
     match name.chars().count() {
         0 => Err(field("name", "required", "is required")),
@@ -397,6 +397,50 @@ fn new_code() -> Result<String, ApiError> {
         }
     }
     Ok(code)
+}
+
+/// Signs and stores the certificate of `user_id` for a certification, in the
+/// name given. `false` when that member already has one: nothing is written.
+/// 503 `not_configured` without a signing key.
+pub(crate) async fn issue(
+    state: &AppState,
+    certification_id: i64,
+    slug: &str,
+    title_fr: &str,
+    user_id: i64,
+    name: &str,
+) -> Result<bool, ApiError> {
+    let signer = state
+        .config
+        .token_signer
+        .as_ref()
+        .ok_or(ApiError::ServiceUnavailable {
+            reason: "not_configured",
+            detail: "No signing key is configured.".to_owned(),
+        })?;
+    let code = new_code()?;
+    let title = one_line(title_fr);
+    let mut tx = state.db.begin().await?;
+    let issued_at = certifications::now(&mut tx).await?;
+    let message = signed_message(&code, slug, name, &title, issued_at);
+    let signature = sign(signer, &message);
+    let stored = certifications::insert(
+        &mut tx,
+        &NewCertificate {
+            code: &code,
+            certification_id,
+            user_id,
+            name,
+            title: &title,
+            issued_at,
+            kid: &signer.kid,
+            signature: &signature,
+        },
+    )
+    .await?;
+    tx.commit().await?;
+    tracing::info!(user_id, certification = %slug, "certificate issued");
+    Ok(stored)
 }
 
 /// `POST /v1/certifications/{slug}/certificate` `{"name": "…"}`: 201 with
@@ -426,41 +470,7 @@ pub async fn take(
             detail: "Every course must be completed and enough exercises solved.".to_owned(),
         });
     }
-    let signer = state
-        .config
-        .token_signer
-        .as_ref()
-        .ok_or(ApiError::ServiceUnavailable {
-            reason: "not_configured",
-            detail: "No signing key is configured.".to_owned(),
-        })?;
-
-    let code = new_code()?;
-    let title = one_line(&row.title_fr);
-    let mut tx = state.db.begin().await?;
-    let issued_at = certifications::now(&mut tx).await?;
-    let message = signed_message(&code, &row.slug, &name, &title, issued_at);
-    let signature = sign(signer, &message);
-    certifications::insert(
-        &mut tx,
-        &NewCertificate {
-            code: &code,
-            certification_id: row.id,
-            user_id: member.id(),
-            name: &name,
-            title: &title,
-            issued_at,
-            kid: &signer.kid,
-            signature: &signature,
-        },
-    )
-    .await?;
-    tx.commit().await?;
-    tracing::info!(
-        user_id = member.id(),
-        certification = %row.slug,
-        "certificate issued"
-    );
+    issue(&state, row.id, &row.slug, &row.title_fr, member.id(), &name).await?;
     // Read back: two requests at once leave one certificate, the first.
     let stored = certifications::certificate_of(&state.db, lang.code(), member.id(), row.id)
         .await?

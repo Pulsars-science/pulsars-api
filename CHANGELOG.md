@@ -6,6 +6,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `POST /v1/admin/certifications/{slug}/certificates`: an admin gives the
+  certificate of a certification to a member (pseudo or e-mail, and the
+  name to print), whatever their progress. 409 `already_certified` when the
+  member has it.
+
 ## [0.15.0] - 2026-12-27
 
 ### Upgrading

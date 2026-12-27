@@ -40,6 +40,13 @@ A verified member, once, for a published certification, when both hold:
 (`progress`) and whether they are `eligible`. Nothing is stored about it:
 it is counted when asked.
 
+An **admin may give the certificate** to any member
+(`POST /v1/admin/certifications/{slug}/certificates`, with the member's
+pseudo or e-mail and the name to print), whatever their progress and even
+while the certification is a draft: for a jury, a class taught in a room, a
+correction. It is signed and checked as any other; nothing on it says who
+gave it.
+
 This is **not a proctored exam**: the solution of an exercise is shown
 after a first attempt, and a program runs in the learner's browser
 (`code` exercises, graded on the output the site sends). The certificate
