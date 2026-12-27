@@ -4569,6 +4569,33 @@ paths:
         '401': { $ref: '#/components/responses/SessionInvalid' }
         '403': { $ref: '#/components/responses/AdminOnly' }
         '404': { $ref: '#/components/responses/NotFound' }
+  /v1/admin/certifications/{slug}/certificates:
+    post:
+      tags: [admin]
+      operationId: grantAdminCertificate
+      summary: Gives the certificate to a member
+      description: Whatever the member's progress, and whether the certification is published or not. Signed as any other certificate. A member has one certificate of a certification at most.
+      parameters:
+        - $ref: '#/components/parameters/SessionToken'
+        - { name: slug, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [member, name]
+              properties:
+                member: { type: string, description: The member's pseudo or e-mail address. }
+                name: { type: string, minLength: 2, maxLength: 80, description: The name printed on the certificate. }
+      responses:
+        '201': { description: 'The certification as `GET /v1/admin/certifications/{slug}` gives it, the new certificate first in `certificates`.' }
+        '401': { $ref: '#/components/responses/SessionInvalid' }
+        '403': { $ref: '#/components/responses/AdminOnly' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/InvalidFields' }
+        '503': { description: No signing key is configured (`not_configured`). }
   /v1/admin/certificates/{code}/revocation:
     put:
       tags: [admin]

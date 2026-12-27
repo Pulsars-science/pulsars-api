@@ -14,10 +14,14 @@ use sqlx::types::Json as SqlJson;
 
 use super::{Fields, conflict, created, ok, refused, resolve, unique_slug};
 use crate::auth::member::AdminMember;
+use crate::db::accounts;
 use crate::error::ApiError;
+use crate::error::ParameterError;
 use crate::extract::Json;
 use crate::routes::auth::empty;
-use crate::routes::certifications::{certificate_url, certification_url, one_line};
+use crate::routes::certifications::{
+    certificate_url, certification_url, holder_name, issue, one_line,
+};
 use crate::routes::courses::timestamp;
 use crate::routes::params::LANGS;
 use crate::state::AppState;
@@ -112,6 +116,15 @@ pub struct CertificationBody {
     threshold: Option<f64>,
     /// Slugs of the courses asked, in order.
     courses: Option<Vec<String>>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct GrantBody {
+    /// The member's pseudo or e-mail address.
+    member: Option<String>,
+    /// The name printed on the certificate.
+    name: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -498,6 +511,57 @@ pub async fn unpublish(
     set_status(&state, id, "brouillon").await?;
     tracing::info!(admin_id = admin.id(), %slug, "certification unpublished");
     Ok(ok(find(&state, id).await?))
+}
+
+/// `POST /v1/admin/certifications/{slug}/certificates`
+/// `{"member": "pseudo or e-mail", "name": "…"}`: an admin gives the
+/// certificate to a member, whatever their progress and whether the
+/// certification is published or not. 201 with the certification as `show`
+/// gives it; 422 on `member` when no account matches; 409
+/// `already_certified` when that member has it (revoked or not).
+pub async fn grant(
+    State(state): State<AppState>,
+    AdminMember(admin): AdminMember,
+    Path(slug): Path<String>,
+    OriginalUri(uri): OriginalUri,
+    Json(body): Json<GrantBody>,
+) -> Result<Response, ApiError> {
+    let id = resolve(&state.db, TABLE, "certification", &slug, uri.path()).await?;
+    let certification = find(&state, id).await?;
+    let unknown = |code: &'static str, detail: &str| {
+        ApiError::InvalidFields(vec![ParameterError::field("member", code, detail)])
+    };
+    let login = body.member.as_deref().unwrap_or_default().trim();
+    if login.is_empty() {
+        return Err(unknown("required", "is required"));
+    }
+    let Some(account) = accounts::find_by_login(&state.db, login).await? else {
+        return Err(unknown("unknown", "no member has this pseudo or e-mail"));
+    };
+    let name = holder_name(body.name.as_deref())?;
+    let title_fr = certification.title.get("fr").cloned().unwrap_or_default();
+    if !issue(
+        &state,
+        id,
+        &certification.slug,
+        &title_fr,
+        account.id,
+        &name,
+    )
+    .await?
+    {
+        return Err(conflict(
+            "already_certified",
+            "This member already has this certificate.",
+        ));
+    }
+    tracing::info!(
+        admin_id = admin.id(),
+        user_id = account.id,
+        %slug,
+        "certificate granted by an admin"
+    );
+    Ok(created(detail(&state, id).await?))
 }
 
 fn no_certificate(code: &str, path: &str) -> ApiError {
