@@ -1,7 +1,7 @@
 //! Exercises of published courses, from `contenu` through
 //! `published_exercises!()` and the translation sources (`super::sources`,
 //! `docs/contract/database.md` §4). They carry no answer: no `solution_md`,
-//! no `donnees`, no `correctes`, no `acceptees`.
+//! no `donnees`, no `correctes`, no `acceptees`, no `sorties`.
 
 use sqlx::PgPool;
 use sqlx::types::Json;
@@ -14,6 +14,7 @@ macro_rules! exercise_select {
                 -- Translated options when the translation has them (same ids,
                 -- same order), else the original ones.
                 COALESCE(et.options, e.options) AS options, e.multiple,
+                COALESCE(et.pairs, e.pairs) AS pairs, COALESCE(et.code, e.code) AS code,
                 ch.position::int AS chapter_position, ch.title AS chapter_title,
                 c.slug AS course_slug, c.title AS course_title,
                 c.difficulty::text AS course_difficulty,
@@ -55,6 +56,10 @@ pub struct ExerciseRow {
     /// QCM only: `[{"id": "a", "text": "31"}, …]`.
     pub options: Option<Json<serde_json::Value>>,
     pub multiple: Option<bool>,
+    /// Pairs only: `{"left": [{"id", "text"}, …], "right": […]}`.
+    pub pairs: Option<Json<serde_json::Value>>,
+    /// Code only: `{"language": "python", "starter": "…"}`.
+    pub code: Option<Json<serde_json::Value>>,
     pub chapter_position: i32,
     pub chapter_title: String,
     pub course_slug: String,
