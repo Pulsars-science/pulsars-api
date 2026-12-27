@@ -132,6 +132,28 @@ pub async fn id_by_pseudo(pool: &PgPool, pseudo: &str) -> Result<Option<i64>, sq
         .await
 }
 
+/// The id and exact pseudo of the account an admin names: the exact
+/// pseudo first, else the one account whose pseudo matches ignoring case
+/// (as sign-up and log-in compare them). `None` for none, or for several
+/// accounts that differ only by case.
+pub async fn find_pseudo_loose(
+    pool: &PgPool,
+    pseudo: &str,
+) -> Result<Option<(i64, String)>, sqlx::Error> {
+    let rows: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT id, pseudo::text FROM site.users WHERE lower(pseudo) = lower($1)
+          ORDER BY (pseudo = $1) DESC, id LIMIT 2",
+    )
+    .bind(pseudo)
+    .fetch_all(pool)
+    .await?;
+    Ok(match rows.as_slice() {
+        [first, ..] if first.1 == pseudo => Some(first.clone()),
+        [only] => Some(only.clone()),
+        _ => None,
+    })
+}
+
 /// What a member's experience is made of: the counts of
 /// `Experience::comptes` and `Experience::jeu`, every forum post included.
 #[derive(Debug, Clone, Default, PartialEq, Eq, sqlx::FromRow)]
