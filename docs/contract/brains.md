@@ -14,7 +14,8 @@ it: a lesson completed (`PUT /v1/me/courses/{slug}/lessons/{lesson}/completion`)
 a match ended (`game::store::finish`, with the `site.game_results` rows),
 a season closed (`game::season::close_month`), a lesson finished in the
 languages section (`POST /v1/languages/me/lessons`), an admin's grant
-(`POST /v1/admin/brains/grants`).
+(`POST /v1/admin/brains/grants`), a day of the login calendar
+(`POST /v1/me/login-calendar/claims`).
 
 ### Table `site.cerveaux_mouvements`
 
@@ -23,9 +24,9 @@ languages section (`POST /v1/languages/me/lessons`), an admin's grant
 | `id` | bigint PK | |
 | `user_id` | FK `users.id`, cascade on delete | |
 | `montant` | int | positive = earned, negative = spent (shop, later) |
-| `raison` | string(32) | `lecon`, `partie`, `victoire`, `saison`, `casino`, `langue`, `ajustement`, later `achat` |
+| `raison` | string(32) | `lecon`, `partie`, `victoire`, `saison`, `casino`, `langue`, `ajustement`, `connexion`, later `achat` |
 | `cle` | string(120) | idempotency key, **unique per user** `(user_id, cle)` |
-| `details` | json nullable | e.g. `{"lesson_id": 42}`, `{"match_id": "…"}`, `{"season": "2026-10", "subject": "maths", "rank": 3}`, `{"language": "zh", "level": "hsk-1"}`, `{"by": 7}` |
+| `details` | json nullable | e.g. `{"lesson_id": 42}`, `{"match_id": "…"}`, `{"season": "2026-10", "subject": "maths", "rank": 3}`, `{"language": "zh", "level": "hsk-1"}`, `{"by": 7}`, `{"day": 3}` |
 | `created_at` | timestamp | |
 
 The balance is never negative: a spend checks it in the same transaction
@@ -48,6 +49,32 @@ and the API's public endpoints do not see it.
 | Monthly duel season | see §3 | `saison:<YYYY-MM>:<subject>` | At the season close. |
 | Lesson finished in the languages section (accounts only) | **5** | `langue:<attempt>` | `POST /v1/languages/me/lessons` with a game token; `attempt` is a UUID the front end draws once per lesson finished, so a retry pays once. No daily cap. Reason `langue`. |
 | Admin grant | **1 to 100000** | `ajustement:<uuid>` | `POST /v1/admin/brains/grants` (admin session), a new key per grant; details `{"by": <admin id>}`. Reason `ajustement`. Giving only. |
+| Day of the login calendar | **the day's amount** | `connexion:<UTC date>` | `POST /v1/me/login-calendar/claims` (any session), once per UTC day; details `{"day": <n>}`. Reason `connexion`. See below. |
+
+### Login calendar
+
+Decided with the product owner on 2026-12-27. The calendar is a list of
+days, each paying an amount of brains: table `site.calendrier_connexion`
+(`jour` 1 to 60, `montant` 1 to 100000, `nom` up to 60 characters or null).
+A member takes **one day per UTC day they come**, in order, by claiming it;
+after the last day they start again at day 1. **A day missed costs
+nothing**: the next claim is the day after the last one taken, whenever it
+comes. Nothing but the ledger is stored: the member's last `connexion`
+movement gives the date and the day of their last claim.
+
+Shipped with 30 days: 5, 10, 15, 20, 25, 30, then 50 on day 7; 30 a day
+and 75 on day 14; 35 a day and 100 on day 21; 40 a day and 150 on day 28;
+45 on day 29 and 300 on day 30.
+
+- `GET /v1/me/login-calendar` → `{"data": {"days": [{"day", "amount",
+  "name"}], "day", "claimed_today", "brains"}}`: `day` is the day to take
+  today, or the one taken today when `claimed_today`.
+- `POST /v1/me/login-calendar/claims` (no body) → the same with `earned`:
+  the day's amount, or 0 when today's was taken already.
+- `GET /v1/admin/login-calendar` → `{"data": {"days": […]}}`;
+  `PUT /v1/admin/login-calendar` `{"days": [{"amount", "name"}, …]}`
+  replaces the list (1 to 60 days, in the array's order). Members keep
+  their place; one whose last day no longer exists starts again at day 1.
 
 ## 3. Monthly duel season
 

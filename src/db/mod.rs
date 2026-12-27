@@ -25,6 +25,7 @@ pub mod journal;
 pub mod language_stats;
 pub mod languages;
 pub mod learning;
+pub mod login_calendar;
 pub mod members;
 pub mod news;
 pub mod practice;
