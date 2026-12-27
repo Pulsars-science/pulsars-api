@@ -6,6 +6,21 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Upgrading
+
+- Run `pulsars-api migrate` before restarting the service: the login
+  calendar is a new table, `site.calendrier_connexion`, with its 30 days.
+
+### Added
+
+- The login calendar (`docs/contract/brains.md` §2): `GET
+  /v1/me/login-calendar` gives its days and where the member is, `POST
+  /v1/me/login-calendar/claims` takes today's day and pays its brains
+  (once per UTC day, ledger reason `connexion`; a day missed costs
+  nothing, and the calendar starts again after its last day).
+- `GET` and `PUT /v1/admin/login-calendar`: the admins read and replace
+  the days (1 to 60, each 1 to 100000 brains, with an optional name).
+
 ## [0.13.0] - 2026-12-27
 
 ### Added

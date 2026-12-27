@@ -204,7 +204,7 @@ pub async fn grant(
 }
 
 /// Locks the member's row: `None` when the account does not exist.
-async fn lock_user(conn: &mut PgConnection, user_id: i64) -> Result<Option<i64>, sqlx::Error> {
+pub async fn lock_user(conn: &mut PgConnection, user_id: i64) -> Result<Option<i64>, sqlx::Error> {
     sqlx::query_scalar("SELECT id FROM site.users WHERE id = $1 FOR UPDATE")
         .bind(user_id)
         .fetch_optional(&mut *conn)

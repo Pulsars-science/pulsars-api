@@ -22,6 +22,7 @@ pub mod containers;
 pub mod courses;
 pub mod dashboard;
 pub mod exams;
+pub mod login_calendar;
 pub mod news;
 pub mod people;
 pub mod queues;

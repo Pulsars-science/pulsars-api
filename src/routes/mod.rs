@@ -20,6 +20,7 @@ pub mod game;
 pub mod health;
 pub mod languages;
 pub mod learning;
+pub mod login_calendar;
 pub mod me;
 pub mod news;
 pub mod oauth;
@@ -303,6 +304,8 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/exercises/facets", get(practice::facets))
         .route("/v1/me/dashboard", get(dashboard::dashboard))
         .route("/v1/me/brains", get(dashboard::brains_history))
+        .route("/v1/me/login-calendar", get(login_calendar::show))
+        .route("/v1/me/login-calendar/claims", post(login_calendar::claim))
         .route("/v1/leaderboard/xp", get(dashboard::leaderboard))
         .route("/v1/leaderboard/top", get(dashboard::top))
         .route("/v1/rewards", get(dashboard::rewards))
@@ -450,6 +453,10 @@ pub fn router(state: AppState) -> Router {
             put(admin::roles::grant).delete(admin::roles::revoke),
         )
         .route("/v1/admin/brains/grants", post(admin::brains::grant))
+        .route(
+            "/v1/admin/login-calendar",
+            get(admin::login_calendar::show).put(admin::login_calendar::replace),
+        )
         .route("/v1/admin/reports", get(admin::queues::reports))
         .route("/v1/admin/reports/{id}", patch(admin::queues::file_report))
         .route("/v1/admin/suggestions", get(admin::queues::suggestions))
