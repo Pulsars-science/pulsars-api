@@ -18,7 +18,13 @@ macro_rules! exercise_select {
                 c.slug AS course_slug, c.title AS course_title,
                 c.difficulty::text AS course_difficulty,
                 et.title AS tr_title, et.question_md AS tr_question_md,
-                cht.title AS tr_chapter_title, ct.title AS tr_course_title
+                cht.title AS tr_chapter_title, ct.title AS tr_course_title, ",
+            served_lang!("et", "e"),
+            " AS lang, ",
+            served_lang!("cht", "ch"),
+            " AS chapter_lang, ",
+            served_lang!("ct", "c"),
+            " AS course_lang
            FROM ",
             published_exercises!(),
             " e
@@ -27,16 +33,13 @@ macro_rules! exercise_select {
             " ch ON ch.id = e.chapter_id
            JOIN ",
             published_courses!(),
-            " c ON c.id = e.course_id
-           LEFT JOIN ",
-            exercise_translations!(),
-            " et ON et.exercise_id = e.id AND et.lang = $1
-           LEFT JOIN ",
-            chapter_translations!(),
-            " cht ON cht.chapter_id = ch.id AND cht.lang = $1
-           LEFT JOIN ",
-            course_translations!(),
-            " ct ON ct.course_id = c.id AND ct.lang = $1"
+            " c ON c.id = e.course_id",
+            best_translation!(exercise_translations!(), "exercise_id", "e", "$1"),
+            " et ON true",
+            best_translation!(chapter_translations!(), "chapter_id", "ch", "$1"),
+            " cht ON true",
+            best_translation!(course_translations!(), "course_id", "c", "$1"),
+            " ct ON true"
         )
     };
 }
@@ -61,6 +64,9 @@ pub struct ExerciseRow {
     pub tr_question_md: Option<String>,
     pub tr_chapter_title: Option<String>,
     pub tr_course_title: Option<String>,
+    pub lang: String,
+    pub chapter_lang: String,
+    pub course_lang: String,
 }
 
 /// Filters of `GET /v1/exercises`.

@@ -163,6 +163,12 @@ cannot be silently dropped. The size limit is the server's
 - Every translatable object in a response carries a `lang` field: the language
   actually served for that object. It is the requested language when at least the
   main text field (title) came from its translation, `fr` otherwise.
+- A **course** may be written in another language than French
+  (`contenu.courses.langue`, `fr` by default): its chapters, lessons and
+  exercises are in that language, and `available_langs` lists it with the
+  languages the course is translated into. Asked in a language it does not
+  have, an object of a course is served in English when it has an English
+  text (written or translated), else as written; `lang` says which.
 - Responses carry `Content-Language: <requested lang>`.
 - Some fields are never translated, whatever `lang` says (known gaps): QCM option
   texts, exam titles and descriptions, topic names, resource category in

@@ -2,8 +2,10 @@
 //! `published_*!()` and `*_translations!()` sources (`super::sources`), and
 //! the subject names of `contenu.matieres` (`docs/contract/database.md` §4).
 //!
-//! Every query takes `tr`, the language to read translations in, or `None`
-//! for the original French text. Small integer columns are cast to `int`
+//! Every query takes `tr`, the language asked for. A course is written in
+//! one language (`source_lang`, French for most): asked in another, its
+//! texts come from the translation in that language, else from the English
+//! one, else as written (`best_translation!()`). `lang` says which. Small integer columns are cast to `int`
 //! so a type change in the tables cannot break decoding.
 
 use chrono::{DateTime, Utc};
@@ -25,6 +27,9 @@ macro_rules! course_select {
                 c.exercise_count::int AS exercise_count,
                 c.published_at, c.updated_at,
                 t.title AS tr_title, t.description AS tr_description,
+                c.source_lang::text AS source_lang, ",
+            served_lang!("t", "c"),
+            " AS lang,
                 sn.name AS tr_subject_name,
                 count(*) OVER () AS total,
                 ARRAY(SELECT DISTINCT a.lang::text FROM ",
@@ -33,10 +38,9 @@ macro_rules! course_select {
                        WHERE a.course_id = c.id ORDER BY 1) AS translation_langs
            FROM ",
             published_courses!(),
-            " c
-           LEFT JOIN ",
-            course_translations!(),
-            " t ON t.course_id = c.id AND t.lang = $1
+            " c",
+            best_translation!(course_translations!(), "course_id", "c", "$1"),
+            " t ON true
            LEFT JOIN ",
             subject_names!(),
             " sn ON sn.subject_slug = c.subject_slug AND sn.lang = $1"
@@ -69,6 +73,10 @@ pub struct CourseRow {
     pub tr_title: Option<String>,
     pub tr_description: Option<String>,
     pub tr_subject_name: Option<String>,
+    /// The language the course is written in.
+    pub source_lang: String,
+    /// The language of the title served.
+    pub lang: String,
     /// Languages with a course-level translation.
     pub translation_langs: Vec<String>,
     /// Courses matching the filters of a list (0 for a single course).
@@ -87,7 +95,7 @@ pub struct CourseFilters<'a> {
     pub tag: Option<&'a str>,
     /// The site's `theme` (free text, e.g. `algebre`).
     pub theme: Option<&'a str>,
-    /// Only courses with a translation in this language.
+    /// Only courses written in this language or translated into it.
     pub translated_in: Option<&'a str>,
     pub search: Option<&'a [String]>,
 }
@@ -139,7 +147,7 @@ pub async fn list(
             AND ($4::text IS NULL OR c.difficulty = $4)
             AND ($5::text IS NULL OR $5 = ANY(c.levels))
             AND ($6::text IS NULL OR c.tags @> jsonb_build_array($6::text))
-            AND ($7::text IS NULL OR EXISTS (
+            AND ($7::text IS NULL OR c.source_lang = $7 OR EXISTS (
                     SELECT 1 FROM ",
             course_translations!(),
             " x
@@ -221,6 +229,7 @@ pub struct ChapterRow {
     pub position: i32,
     pub title: String,
     pub tr_title: Option<String>,
+    pub lang: String,
 }
 
 /// Chapters of course `course_id`, in order.
@@ -230,13 +239,14 @@ pub async fn chapters(
     course_id: i64,
 ) -> Result<Vec<ChapterRow>, sqlx::Error> {
     sqlx::query_as(concat!(
-        "SELECT ch.id, ch.position::int AS position, ch.title, t.title AS tr_title
+        "SELECT ch.id, ch.position::int AS position, ch.title, t.title AS tr_title, ",
+        served_lang!("t", "ch"),
+        " AS lang
            FROM ",
         published_chapters!(),
-        " ch
-           LEFT JOIN ",
-        chapter_translations!(),
-        " t ON t.chapter_id = ch.id AND t.lang = $1
+        " ch",
+        best_translation!(chapter_translations!(), "chapter_id", "ch", "$1"),
+        " t ON true
           WHERE ch.course_id = $2
           ORDER BY ch.position, ch.id"
     ))
@@ -255,6 +265,7 @@ pub struct LessonRef {
     pub position: i32,
     pub title: String,
     pub tr_title: Option<String>,
+    pub lang: String,
 }
 
 /// Lessons of course `course_id`, in reading order across chapters.
@@ -265,13 +276,14 @@ pub async fn lessons(
 ) -> Result<Vec<LessonRef>, sqlx::Error> {
     sqlx::query_as(concat!(
         "SELECT l.id, l.chapter_id, l.slug, l.position::int AS position, l.title,
-                t.title AS tr_title
+                t.title AS tr_title, ",
+        served_lang!("t", "l"),
+        " AS lang
            FROM ",
         published_lessons!(),
-        " l
-           LEFT JOIN ",
-        lesson_translations!(),
-        " t ON t.lesson_id = l.id AND t.lang = $1
+        " l",
+        best_translation!(lesson_translations!(), "lesson_id", "l", "$1"),
+        " t ON true
           WHERE l.course_id = $2
           ORDER BY l.chapter_position, l.position, l.id"
     ))
@@ -298,10 +310,9 @@ pub async fn lesson_content(
         "SELECT l.content_md, t.content_md AS tr_content_md, l.updated_at
            FROM ",
         published_lessons!(),
-        " l
-           LEFT JOIN ",
-        lesson_translations!(),
-        " t ON t.lesson_id = l.id AND t.lang = $1
+        " l",
+        best_translation!(lesson_translations!(), "lesson_id", "l", "$1"),
+        " t ON true
           WHERE l.id = $2"
     ))
     .bind(tr)
@@ -320,6 +331,7 @@ pub struct ExerciseRef {
     pub kind: String,
     pub title: String,
     pub tr_title: Option<String>,
+    pub lang: String,
 }
 
 /// Exercises of course `course_id`, in order.
@@ -330,13 +342,14 @@ pub async fn exercises(
 ) -> Result<Vec<ExerciseRef>, sqlx::Error> {
     sqlx::query_as(concat!(
         "SELECT e.id, e.chapter_id, e.position::int AS position, e.type::text AS type,
-                e.title, t.title AS tr_title
+                e.title, t.title AS tr_title, ",
+        served_lang!("t", "e"),
+        " AS lang
            FROM ",
         published_exercises!(),
-        " e
-           LEFT JOIN ",
-        exercise_translations!(),
-        " t ON t.exercise_id = e.id AND t.lang = $1
+        " e",
+        best_translation!(exercise_translations!(), "exercise_id", "e", "$1"),
+        " t ON true
           WHERE e.course_id = $2
           ORDER BY e.chapter_position, e.position, e.id"
     ))

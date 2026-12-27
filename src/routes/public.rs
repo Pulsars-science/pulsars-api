@@ -157,6 +157,17 @@ pub fn served(lang: Lang, translated: bool) -> &'static str {
     if translated { lang.code() } else { "fr" }
 }
 
+/// The `lang` of an object of a course, from the language code its query
+/// computed (`served_lang!()`): the translation's, or the one the course is
+/// written in.
+pub fn served_code(code: &str) -> &'static str {
+    super::params::LANGS
+        .iter()
+        .copied()
+        .find(|l| *l == code)
+        .unwrap_or("fr")
+}
+
 /// A `200` JSON response with the public caching headers, or `304` when the
 /// client's `If-None-Match` already names this body.
 pub fn json<T: Serialize>(request: &HeaderMap, lang: Lang, body: &T) -> PublicResult {

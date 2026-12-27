@@ -46,6 +46,7 @@ macro_rules! published_courses {
     () => {
         concat!(
             "(SELECT c.id, c.slug, c.titre AS title, c.description, c.theme,
+                c.langue AS source_lang,
                 split_part(c.theme, ' – ', 1) AS subject_name,
                 contenu.slugify(split_part(c.theme, ' – ', 1)) AS subject_slug,
                 nullif(split_part(c.theme, ' – ', 2), '') AS topic_name,
@@ -87,7 +88,8 @@ macro_rules! published_courses {
 macro_rules! published_chapters {
     () => {
         concat!(
-            "(SELECT ch.id, ch.course_id, ch.ordre AS position, ch.titre AS title
+            "(SELECT ch.id, ch.course_id, ch.ordre AS position, ch.titre AS title,
+                c.langue AS source_lang
            FROM contenu.chapters ch
            JOIN contenu.courses c ON c.id = ch.course_id
           WHERE ",
@@ -103,6 +105,7 @@ macro_rules! published_lessons {
         concat!(
             "(SELECT l.id, l.chapter_id, ch.course_id, l.slug, l.ordre AS position,
                 ch.ordre AS chapter_position, l.titre AS title, l.contenu_md AS content_md,
+                c.langue AS source_lang,
                 l.updated_at AT TIME ZONE 'UTC' AS updated_at
            FROM contenu.lessons l
            JOIN contenu.chapters ch ON ch.id = l.chapter_id
@@ -121,6 +124,7 @@ macro_rules! published_exercises {
     () => {
         concat!(
             "(SELECT e.id, e.chapter_id, ch.course_id, e.type, e.titre AS title,
+                c.langue AS source_lang,
                 e.question_md, e.ordre AS position, ch.ordre AS chapter_position,
                 CASE WHEN e.type = 'qcm' THEN (
                     SELECT coalesce(
@@ -285,6 +289,51 @@ macro_rules! translations {
     };
 }
 
+/// The translation to serve for a row of `$owner` (an alias of a
+/// `published_*!()` source, which carries `source_lang`, the language its
+/// course is written in) when `$lang` is asked: none when `$lang` is that
+/// language; else the translation in `$lang`; else the English one. To put
+/// after `FROM … $owner`, followed by `alias ON true`.
+macro_rules! best_translation {
+    ($source:expr, $id:literal, $owner:literal, $lang:literal) => {
+        concat!(
+            " LEFT JOIN LATERAL (SELECT x.* FROM ",
+            $source,
+            " x WHERE x.",
+            $id,
+            " = ",
+            $owner,
+            ".id AND ",
+            $lang,
+            "::text <> ",
+            $owner,
+            ".source_lang AND x.lang <> ",
+            $owner,
+            ".source_lang AND x.lang IN (",
+            $lang,
+            "::text, 'en') ORDER BY (x.lang = ",
+            $lang,
+            "::text) DESC LIMIT 1) "
+        )
+    };
+}
+
+/// The language a row is served in: its translation's (`$t`, joined with
+/// `best_translation!()`) when the title is translated, else its course's.
+macro_rules! served_lang {
+    ($t:literal, $owner:literal) => {
+        concat!(
+            "(CASE WHEN ",
+            $t,
+            ".title IS NOT NULL THEN ",
+            $t,
+            ".lang ELSE ",
+            $owner,
+            ".source_lang END)::text"
+        )
+    };
+}
+
 macro_rules! course_translations {
     () => {
         translations!(
@@ -438,6 +487,7 @@ macro_rules! exercise_answers {
     () => {
         concat!(
             "(SELECT e.id, ch.course_id, c.slug AS course_slug, e.type,
+                c.langue AS source_lang,
                 e.donnees::jsonb -> 'correctes' AS correct,
                 e.donnees::jsonb -> 'acceptees' AS accepted,
                 e.solution_md

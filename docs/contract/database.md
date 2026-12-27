@@ -137,6 +137,9 @@ Response fields, with their types and meaning, are in `openapi.yaml`.
 - No domain → subject → topic taxonomy: subject and topic are derived from
   a course's single `theme` string (`"<Subject> – <Topic>"`).
 - No level column on courses: derived from tags with two spellings.
+- `contenu.courses.langue` is the language a course is written in (`fr` by
+  default): its own columns and those of its chapters, lessons and exercises
+  hold that language, `contenu_translations` the others.
 - Topic names have no translation.
 - QCM option texts, exam titles and exam descriptions are not translatable.
 - Lesson slug uniqueness is per chapter, not per course (unique per course

@@ -12,7 +12,7 @@ use super::params::{DIFFICULTIES, LANGS, LEVELS, Lang, Params};
 
 /// `sort` of `GET /v1/courses`.
 const SORTS: &[&str] = &["title", "recent"];
-use super::public::{self, Data, Pagination, PublicResult, served, translated};
+use super::public::{self, Data, Pagination, PublicResult, served_code, translated};
 use crate::db::courses::{self, After, CatalogRow, CourseFilters, CourseRow, Sort};
 use crate::links;
 use crate::state::AppState;
@@ -220,11 +220,10 @@ pub async fn list(
         level,
         tag: tag.as_deref(),
         theme: theme.as_deref(),
-        // French is the source language: every course has it.
-        translated_in: available_in.filter(|l| *l != "fr"),
+        translated_in: available_in,
         search: search.as_deref(),
     };
-    let tr = lang.translation();
+    let tr = Some(lang.code());
     let rows = courses::list(
         &state.db,
         tr,
@@ -244,7 +243,7 @@ pub async fn list(
                     .first()
                     .map_or(0, |row| row.total),
             };
-            pagination.numbered(rows, total, |row| to_summary(row, lang))
+            pagination.numbered(rows, total, to_summary)
         }
         None => pagination.page(
             rows,
@@ -252,7 +251,7 @@ pub async fn list(
                 Sort::Title => vec![Value::from(row.title.clone()), Value::from(row.id)],
                 Sort::Recent => cursor::time_id(row.published_at, row.id),
             },
-            |row| to_summary(row, lang),
+            to_summary,
         ),
     };
     public::json(&headers, lang, &body)
@@ -268,7 +267,7 @@ pub async fn show(
     let mut params = Params::parse(query.as_deref());
     let lang = params.lang();
     params.finish()?;
-    let tr = lang.translation();
+    let tr = Some(lang.code());
 
     let course = courses::find(&state.db, tr, &slug)
         .await?
@@ -282,22 +281,22 @@ pub async fn show(
     let chapters = chapters
         .into_iter()
         .map(|chapter| {
-            let (title, is_tr) = translated(chapter.title, chapter.tr_title);
+            let title = translated(chapter.title, chapter.tr_title).0;
             Chapter {
                 position: chapter.position,
                 title,
-                lang: served(lang, is_tr),
+                lang: served_code(&chapter.lang),
                 lessons: lessons
                     .iter()
                     .filter(|l| l.chapter_id == chapter.id)
                     .map(|l| {
-                        let (title, is_tr) = translated(l.title.clone(), l.tr_title.clone());
+                        let title = translated(l.title.clone(), l.tr_title.clone()).0;
                         LessonItem {
                             id: l.id,
                             slug: l.slug.clone(),
                             position: l.position,
                             title,
-                            lang: served(lang, is_tr),
+                            lang: served_code(&l.lang),
                         }
                     })
                     .collect(),
@@ -305,13 +304,13 @@ pub async fn show(
                     .iter()
                     .filter(|e| e.chapter_id == chapter.id)
                     .map(|e| {
-                        let (title, is_tr) = translated(e.title.clone(), e.tr_title.clone());
+                        let title = translated(e.title.clone(), e.tr_title.clone()).0;
                         ExerciseItem {
                             id: e.id,
                             position: e.position,
                             kind: e.kind.clone(),
                             title,
-                            lang: served(lang, is_tr),
+                            lang: served_code(&e.lang),
                         }
                     })
                     .collect(),
@@ -321,7 +320,7 @@ pub async fn show(
 
     let body = Data {
         data: CourseDetail {
-            summary: to_summary(course, lang),
+            summary: to_summary(course),
             chapters,
         },
     };
@@ -332,15 +331,15 @@ fn course_not_found(slug: &str, path: &str) -> public::PublicError {
     public::not_found(format!("No published course has the slug '{slug}'."), path)
 }
 
-fn to_summary(row: CourseRow, lang: Lang) -> CourseSummary {
-    let (title, is_tr) = translated(row.title, row.tr_title);
+fn to_summary(row: CourseRow) -> CourseSummary {
+    let title = translated(row.title, row.tr_title).0;
     let (description, _) = translated(row.description, row.tr_description);
-    let mut available_langs = vec!["fr"];
-    for code in ["en", "es", "ko", "ru", "zh"] {
-        if row.translation_langs.iter().any(|l| l == code) {
-            available_langs.push(code);
-        }
-    }
+    // The language the course is written in, and those it is translated into.
+    let available_langs = LANGS
+        .iter()
+        .copied()
+        .filter(|code| *code == row.source_lang || row.translation_langs.iter().any(|l| l == code))
+        .collect();
     let tags = match row.tags.0 {
         Value::Array(items) => items
             .into_iter()
@@ -352,7 +351,7 @@ fn to_summary(row: CourseRow, lang: Lang) -> CourseSummary {
         id: row.id,
         web_url: links::course(&row.slug),
         slug: row.slug,
-        lang: served(lang, is_tr),
+        lang: served_code(&row.lang),
         title,
         description,
         theme: row.theme,
@@ -429,7 +428,7 @@ pub async fn lesson(
     let mut params = Params::parse(query.as_deref());
     let lang = params.lang();
     params.finish()?;
-    let tr = lang.translation();
+    let tr = Some(lang.code());
 
     let course = courses::find(&state.db, tr, &slug)
         .await?
@@ -466,27 +465,27 @@ pub async fn lesson(
             title: translated(l.title.clone(), l.tr_title.clone()).0,
         })
     };
-    let (title, is_tr) = translated(current.title.clone(), current.tr_title.clone());
-    let (chapter_title, chapter_tr) = translated(chapter.title.clone(), chapter.tr_title.clone());
-    let (course_title, course_tr) = translated(course.title.clone(), course.tr_title.clone());
+    let title = translated(current.title.clone(), current.tr_title.clone()).0;
+    let chapter_title = translated(chapter.title.clone(), chapter.tr_title.clone()).0;
+    let course_title = translated(course.title.clone(), course.tr_title.clone()).0;
 
     let body = Data {
         data: Lesson {
             id: current.id,
             slug: current.slug.clone(),
-            lang: served(lang, is_tr),
+            lang: served_code(&current.lang),
             title,
             position: current.position,
             content_md: translated(content.content_md, content.tr_content_md).0,
             chapter: ChapterRef {
                 position: chapter.position,
                 title: chapter_title,
-                lang: served(lang, chapter_tr),
+                lang: served_code(&chapter.lang),
             },
             course: CourseRef {
                 slug: course.slug.clone(),
                 title: course_title,
-                lang: served(lang, course_tr),
+                lang: served_code(&course.lang),
             },
             previous: index.checked_sub(1).and_then(link),
             next: link(index + 1),
