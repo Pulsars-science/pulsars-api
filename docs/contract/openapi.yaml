@@ -5584,7 +5584,7 @@ components:
             type: object
             additionalProperties: false
             properties:
-              lang: { type: string, enum: [en, es, fr, ru, zh] }
+              lang: { type: string, enum: [en, es, fr, ko, ru, zh] }
     ForumHide:
       required: true
       content:
@@ -6904,7 +6904,7 @@ components:
         title: { type: [string, 'null'], description: Null for an answer. }
         body_md: { type: string }
         source_lang: { type: [string, 'null'], description: What DeepL detected, lower case., example: en }
-        target_lang: { type: string, enum: [en, es, fr, ru, zh] }
+        target_lang: { type: string, enum: [en, es, fr, ko, ru, zh] }
         cached: { type: boolean, description: Served from the stored translation of the same text. }
     MemberRole:
       allOf:
