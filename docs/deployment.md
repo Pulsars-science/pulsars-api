@@ -177,7 +177,7 @@ sudo install -d -m 0700 -o pulsars-api -g pulsars-api /etc/pulsars-api/keys
 *Operator's machine*, logged in to `gh`:
 
 ```bash
-V=v0.10.0
+V=v0.12.0
 gh release download "$V" -R Pulsars-science/pulsars-api \
     -p "pulsars-api-$V-x86_64-unknown-linux-gnu.tar.gz*"
 scp pulsars-api-$V-x86_64-unknown-linux-gnu.tar.gz* <admin>@<server>:/tmp/
@@ -187,7 +187,7 @@ On the server:
 
 ```bash
 cd /tmp
-V=v0.10.0
+V=v0.12.0
 sha256sum -c "pulsars-api-$V-x86_64-unknown-linux-gnu.tar.gz.sha256"   # OK
 tar xzf "pulsars-api-$V-x86_64-unknown-linux-gnu.tar.gz"
 R="/tmp/pulsars-api-$V-x86_64-unknown-linux-gnu"
@@ -285,7 +285,8 @@ openssl rand -hex 32        # SERVICE_KEY: shared with pulsars-web
   `:fx` and goes with `https://api-free.deepl.com`; a paid one with
   `https://api.deepl.com`).
 - **Umami**: the four `UMAMI_*` values, if the site's audience is measured
-  by an Umami instance; the admin dashboard reads it.
+  by an Umami instance; the admin dashboard reads it. `UMAMI_PROJECTS`
+  adds the server's other sites measured by the same instance.
 
 ### 4.9 The environment files
 
@@ -431,6 +432,7 @@ once, and the service then exits with status 78 (no restart loop).
 | `STRIPE_RETURN_URL` | optional | `https://pulsars.science` (`http://localhost:3000` in development) | where Checkout and the billing portal send the member back |
 | `STRIPE_API_URL` | optional | `https://api.stripe.com` | http only in development (the tests' fake Stripe) |
 | `UMAMI_URL`, `UMAMI_WEBSITE_ID`, `UMAMI_USERNAME`, `UMAMI_PASSWORD` | optional | unset | all four or none; unset: the admin dashboard says the audience is not configured; http accepted (usually the same machine) |
+| `UMAMI_PROJECTS` | optional | unset | the server's other sites on the admin dashboard (`projects`): `Name=website-id` pairs separated by commas, e.g. `SELENE=1b2c…`; only with the four `UMAMI_*` above |
 | `JWT_TOKEN_TTL_SECS` | optional | `300` | lifetime of game tokens, 60 to 3600 |
 | `PUBLIC_STORAGE_URL` | optional | `https://pulsars.science/storage` | base of avatar and image URLs; the site relays it to `/v1/storage/` |
 | `CORS_ALLOWED_ORIGINS` | optional | `https://pulsars.science` (plus `http://localhost:5173` in development) | origins that may ask for a game token, call `/v1/me` with credentials and open the game WebSocket; comma-separated, no `*` |

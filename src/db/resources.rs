@@ -58,7 +58,8 @@ pub struct ResourceRow {
     pub tr_category: Option<String>,
 }
 
-/// Filters of `GET /v1/resources`. `search` is a `LIKE` pattern.
+/// Filters of `GET /v1/resources`. `search` holds the patterns of
+/// [`super::search::patterns`].
 #[derive(Debug, Default)]
 pub struct ResourceFilters<'a> {
     /// Original (French) category.
@@ -66,7 +67,7 @@ pub struct ResourceFilters<'a> {
     pub doc_lang: Option<&'a str>,
     pub mode: Option<&'a str>,
     pub license: Option<&'a str>,
-    pub search: Option<&'a str>,
+    pub search: Option<&'a [String]>,
 }
 
 /// One page of resources, newest first, after `after`.
@@ -84,8 +85,9 @@ pub async fn list(
             AND ($3::text IS NULL OR r.doc_lang = $3)
             AND ($4::text IS NULL OR r.mode = $4)
             AND ($5::text IS NULL OR r.license_key = $5)
-            AND ($6::text IS NULL OR r.title ILIKE $6 OR r.description ILIKE $6
-                 OR t.title ILIKE $6 OR t.description ILIKE $6)
+            AND ($6::text[] IS NULL OR ",
+        search_key!("concat_ws(' ', r.title, r.description, t.title, t.description)"),
+        " LIKE ALL($6::text[]))
             AND ($7::timestamptz IS NULL
                  OR (coalesce(r.created_at, 'epoch'::timestamptz), r.id) < ($7::timestamptz, $8::bigint))
           ORDER BY coalesce(r.created_at, 'epoch'::timestamptz) DESC, r.id DESC

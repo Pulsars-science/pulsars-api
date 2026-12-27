@@ -6,6 +6,48 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-26
+
+### Added
+
+- `GET /v1/admin/stats`: `projects`, the audience (visitors and page views
+  over 24 hours, 7 and 28 days and in all) of the server's other sites
+  measured by the same Umami, declared in `UMAMI_PROJECTS`
+  (`Name=website-id,…`); `available` false when Umami does not answer for
+  one of them.
+
+## [0.11.0] - 2026-12-13
+
+### Upgrading
+
+- Run `pulsars-api migrate` before restarting the service: Korean in the
+  languages section (content only, no schema change).
+
+### Added
+
+- Korean (`ko`) in the languages section: the Hangul letters in 3 levels
+  (vowels, consonants, double consonants and compound vowels), then 30
+  themed levels of 25 beginner words, each with its Revised Romanization
+  (`reading_system`: `romanisation`) and French and English meanings.
+- `GET /v1/admin/stats`: `assistant_events`, what the site's study
+  assistant counted over the period (the Umami events named
+  `assistant-*`: openings, questions, links followed, accounts it
+  brought); null when Umami does not answer.
+
+### Changed
+
+- The search (`q`) of `/v1/courses`, `/v1/exercises`, `/v1/exams`,
+  `/v1/resources` and `/v1/news` no longer needs the exact text: every
+  word must be found, in any order, whatever the case, the accents, the
+  spaces and the punctuation (`alex net` finds « AlexNet », `algebre`
+  finds « Algèbre »).
+
+### Security
+
+- `lettre` 0.11.26, which fixes RUSTSEC-2026-0665, RUSTSEC-2026-0666
+  (a message body with very many line feeds kept a CPU core busy) and
+  RUSTSEC-2026-0667.
+
 ## [0.10.0] - 2026-12-09
 
 ### Upgrading
@@ -633,7 +675,9 @@ archive's `sql/`), `pg_hba.conf` and `/etc/pulsars-api/migrate.env`, then
 - `GET /healthz` answers 503 (`down`) until Laravel's JWKS has been loaded
   once.
 
-[Unreleased]: https://github.com/Pulsars-science/pulsars-api/compare/v0.10.0...HEAD
+[Unreleased]: https://github.com/Pulsars-science/pulsars-api/compare/v0.12.0...HEAD
+[0.12.0]: https://github.com/Pulsars-science/pulsars-api/compare/v0.11.0...v0.12.0
+[0.11.0]: https://github.com/Pulsars-science/pulsars-api/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/Pulsars-science/pulsars-api/compare/v0.9.1...v0.10.0
 [0.9.1]: https://github.com/Pulsars-science/pulsars-api/compare/v0.9.0...v0.9.1
 [0.9.0]: https://github.com/Pulsars-science/pulsars-api/compare/v0.8.0...v0.9.0

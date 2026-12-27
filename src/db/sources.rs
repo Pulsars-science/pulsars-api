@@ -521,3 +521,16 @@ pub const ANSWER_SOURCES: &[(&str, &str)] = &[
     ),
     ("exam_correction_files", exam_correction_files!()),
 ];
+
+/// The search key of the SQL text `$text`: lowercase, without accents,
+/// spaces or punctuation. `crate::db::search::patterns` writes the words
+/// searched the same way.
+macro_rules! search_key {
+    ($text:expr) => {
+        concat!(
+            "regexp_replace(translate(lower(",
+            $text,
+            "), 'àáâãäåçèéêëìíîïñòóôõöùúûüýÿÀÁÂÃÄÅÇÈÉÊËÌÍÎÏÑÒÓÔÕÖÙÚÛÜÝ', 'aaaaaaceeeeiiiinooooouuuuyyaaaaaaceeeeiiiinooooouuuuy'), '[[:space:][:punct:]’«»…–—]+', '', 'g')"
+        )
+    };
+}

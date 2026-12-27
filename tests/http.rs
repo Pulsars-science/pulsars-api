@@ -853,6 +853,14 @@ async fn courses_filters() {
             vec!["chimie-le-tableau-periodique", "les-bases-du-calcul"],
         ),
         ("q=CALCULATRICE", vec!["les-bases-du-calcul"]),
+        // Words in any order, whatever the spaces, the case and the accents.
+        ("q=calcul%20BASES", vec!["les-bases-du-calcul"]),
+        ("q=bases%20ducalcul", vec!["les-bases-du-calcul"]),
+        (
+            "q=b%C3%A0ses%20du%20c%C3%A0lcul",
+            vec!["les-bases-du-calcul"],
+        ),
+        ("q=calcul%20introuvable", vec![]),
         // Searched in the translation for `lang`, and only then.
         (
             "q=without%20a%20calculator&lang=en",
@@ -1301,6 +1309,8 @@ async fn exams_filters() {
         ("country=FR", vec![5, 2]),
         ("competition=centrale-supelec", vec![5]),
         ("q=centrale", vec![5]),
+        ("q=supelec%20centrale", vec![5]),
+        ("q=centralesupelec", vec![5]),
         ("q=26-MATJ1ME1", vec![2]),
         ("q=relecture", vec![]),
     ] {
@@ -1406,7 +1416,7 @@ async fn resources_filters() {
         ("category=Mathematics&lang=en", vec![]),
         ("doc_lang=en", vec![3, 2, 1]),
         ("doc_lang=fr", vec![]),
-        ("q=algebre", vec![]),
+        ("q=algebre", vec![2]),
         ("q=alg%C3%A8bre", vec![2]),
         ("q=textbook", vec![]),
         ("q=textbook&lang=en", vec![2]),

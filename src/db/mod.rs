@@ -30,6 +30,7 @@ pub mod news;
 pub mod practice;
 pub mod resources;
 pub mod rooms;
+pub mod search;
 pub mod sessions;
 pub mod social;
 

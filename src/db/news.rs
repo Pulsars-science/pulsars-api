@@ -37,20 +37,21 @@ pub struct NewsRow {
     pub tr_summary: Option<String>,
 }
 
-/// One page of published news, newest first, after `after`. `search` is a
-/// `LIKE` pattern.
+/// One page of published news, newest first, after `after`. `search` holds
+/// the patterns of [`super::search::patterns`].
 pub async fn list(
     pool: &PgPool,
     tr: Option<&str>,
-    search: Option<&str>,
+    search: Option<&[String]>,
     after: Option<(DateTime<Utc>, i64)>,
     limit: i64,
 ) -> Result<Vec<NewsRow>, sqlx::Error> {
     sqlx::query_as(concat!(
         news_select!(""),
         "
-          WHERE ($2::text IS NULL OR a.title ILIKE $2 OR a.summary ILIKE $2
-                 OR t.title ILIKE $2 OR t.summary ILIKE $2)
+          WHERE ($2::text[] IS NULL OR ",
+        search_key!("concat_ws(' ', a.title, a.summary, t.title, t.summary)"),
+        " LIKE ALL($2::text[]))
             AND ($3::timestamptz IS NULL OR (a.published_at, a.id) < ($3::timestamptz, $4::bigint))
           ORDER BY a.published_at DESC, a.id DESC
           LIMIT $5"

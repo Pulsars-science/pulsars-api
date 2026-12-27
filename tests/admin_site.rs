@@ -192,6 +192,7 @@ async fn the_dashboard_has_its_period_and_its_series() {
     assert!(data["series"]["signups"]["values"][29].as_i64().unwrap() >= 1);
     assert_eq!(data["audience"]["configured"], false);
     assert_eq!(data["audience"]["available"], false);
+    assert_eq!(data["projects"], json!([]));
     assert_eq!(data["funnel"][0]["step"], "signed_up");
     for key in ["duel", "room", "ghost"] {
         assert!(data["games"]["by_mode"][key]["values"].is_array(), "{key}");
@@ -1356,7 +1357,8 @@ async fn an_admin_files_a_suggestion() {
 
 // --- Umami ------------------------------------------------------------------
 
-/// A fake Umami: a token for the right password, numbers for that token.
+/// A fake Umami: a token for the right password, numbers for that token,
+/// for the websites `site-1` and `selene-1` (any other is unknown).
 async fn fake_umami() -> String {
     use axum::Json as AxumJson;
     use axum::extract::Path;
@@ -1371,7 +1373,8 @@ async fn fake_umami() -> String {
     }
     async fn website(
         headers: HeaderMap,
-        Path(rest): Path<String>,
+        Path((id, rest)): Path<(String, String)>,
+        axum::extract::RawQuery(query): axum::extract::RawQuery,
     ) -> Result<AxumJson<Value>, StatusCode> {
         if headers
             .get(header::AUTHORIZATION)
@@ -1380,23 +1383,48 @@ async fn fake_umami() -> String {
         {
             return Err(StatusCode::UNAUTHORIZED);
         }
+        match id.as_str() {
+            "site-1" => {}
+            "selene-1" => {
+                return Ok(AxumJson(match rest.as_str() {
+                    "" => json!({"createdAt": "2026-12-01T00:00:00.000Z"}),
+                    "stats" => json!({"visitors": 3, "pageviews": 7}),
+                    _ => return Err(StatusCode::NOT_FOUND),
+                }));
+            }
+            _ => return Err(StatusCode::NOT_FOUND),
+        }
         let today = chrono::Utc::now().format("%Y-%m-%d 00:00:00").to_string();
         Ok(AxumJson(match rest.as_str() {
             "" => json!({"createdAt": "2026-08-01T00:00:00.000Z"}),
             "stats" => json!({"visitors": 12, "pageviews": 34}),
             "pageviews" => json!({"pageviews": [], "sessions": [{"x": today, "y": 5}]}),
+            "metrics" if query.unwrap_or_default().contains("type=event") => json!([
+                {"x": "assistant-ouverture", "y": 40},
+                {"x": "newsletter", "y": 11},
+                {"x": "assistant-question", "y": 25},
+                {"x": "assistant-inscription", "y": 3},
+            ]),
             "metrics" => json!([{"x": "/cours", "y": 9}, {"x": "/", "y": 4}]),
             _ => return Err(StatusCode::NOT_FOUND),
         }))
     }
-    async fn site(headers: HeaderMap) -> Result<AxumJson<Value>, StatusCode> {
-        website(headers, Path(String::new())).await
+    async fn site(
+        headers: HeaderMap,
+        Path(id): Path<String>,
+    ) -> Result<AxumJson<Value>, StatusCode> {
+        website(
+            headers,
+            Path((id, String::new())),
+            axum::extract::RawQuery(None),
+        )
+        .await
     }
 
     let app = axum::Router::new()
         .route("/api/auth/login", post(login))
-        .route("/api/websites/site-1", get(site))
-        .route("/api/websites/site-1/{rest}", get(website));
+        .route("/api/websites/{id}", get(site))
+        .route("/api/websites/{id}/{rest}", get(website));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -1411,6 +1439,7 @@ async fn the_audience_comes_from_umami_when_configured() {
         ("UMAMI_WEBSITE_ID", "site-1"),
         ("UMAMI_USERNAME", "admin"),
         ("UMAMI_PASSWORD", "umami-secret"),
+        ("UMAMI_PROJECTS", "SELENE=selene-1,Gone=unknown-site"),
     ])
     .await
     else {
@@ -1424,8 +1453,11 @@ async fn the_audience_comes_from_umami_when_configured() {
             .del(vec![
                 "umami:token",
                 "admin:umami:audience",
+                "admin:umami:audience:selene-1",
+                "admin:umami:audience:unknown-site",
                 "admin:umami:visitors:7",
                 "admin:umami:pages:7",
+                "admin:umami:assistant:7",
             ])
             .await
             .unwrap();
@@ -1450,6 +1482,35 @@ async fn the_audience_comes_from_umami_when_configured() {
     assert_eq!(
         data["popular_pages"],
         json!([{"path": "/cours", "views": 9}, {"path": "/", "views": 4}])
+    );
+    // Only the study assistant's events, in Umami's order.
+    assert_eq!(
+        data["assistant_events"],
+        json!([
+            {"name": "assistant-ouverture", "count": 40},
+            {"name": "assistant-question", "count": 25},
+            {"name": "assistant-inscription", "count": 3},
+        ])
+    );
+    // The other sites, in `UMAMI_PROJECTS` order; one Umami does not know.
+    assert_eq!(
+        data["projects"],
+        json!([
+            {
+                "name": "SELENE",
+                "available": true,
+                "visitors": {"24h": 3, "7d": 3, "28d": 3, "total": 3},
+                "page_views": {"24h": 7, "7d": 7, "28d": 7, "total": 7},
+                "measured_since": "2026-12-01T00:00:00Z",
+            },
+            {
+                "name": "Gone",
+                "available": false,
+                "visitors": null,
+                "page_views": null,
+                "measured_since": null,
+            },
+        ])
     );
 }
 

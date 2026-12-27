@@ -116,7 +116,7 @@ pub async fn attempts(
 /// Filters of the catalogue, validated.
 #[derive(Debug, Default)]
 pub struct CatalogFilters<'a> {
-    /// Searched in the title and the statement, ignoring case.
+    /// Searched in the title and the statement (see [`super::search`]).
     pub search: Option<&'a str>,
     /// The slug of the start of the course's theme (« Mathématiques »:
     /// `mathematiques`), as `/v1/exercises/facets` lists them.
@@ -144,8 +144,9 @@ macro_rules! catalog_from {
            LEFT JOIN ",
             course_translations!(),
             " ct ON ct.course_id = c.id AND ct.lang = $1
-          WHERE ($3::text IS NULL OR e.title ILIKE '%' || $3 || '%' ESCAPE '\\'
-                                  OR e.question_md ILIKE '%' || $3 || '%' ESCAPE '\\')
+          WHERE ($3::text[] IS NULL OR ",
+            search_key!("concat_ws(' ', e.title, e.question_md)"),
+            " LIKE ALL($3::text[]))
             AND ($4::text IS NULL OR c.subject_slug = $4)
             AND ($5::text IS NULL OR e.type = $5)
             AND ($6::text IS NULL OR c.difficulty = $6)
@@ -177,14 +178,6 @@ pub struct CardRow {
     pub solved: Option<bool>,
 }
 
-/// `%`, `_` and `\` match themselves in a `LIKE` pattern.
-pub fn like_literal(value: &str) -> String {
-    value
-        .replace('\\', "\\\\")
-        .replace('%', "\\%")
-        .replace('_', "\\_")
-}
-
 /// One page of the catalogue, by course, chapter and position, and the
 /// number of matching exercises.
 pub async fn catalog(
@@ -195,7 +188,7 @@ pub async fn catalog(
     limit: i64,
     offset: i64,
 ) -> Result<(Vec<CardRow>, i64), sqlx::Error> {
-    let search = filters.search.map(like_literal);
+    let search = filters.search.map(super::search::patterns);
     let rows: Vec<CardRow> = sqlx::query_as(concat!(
         "SELECT e.id, e.type::text AS type, e.title, et.title AS tr_title,
                 c.slug AS course_slug, c.title AS course_title, ct.title AS tr_course_title,
@@ -235,7 +228,7 @@ pub async fn random(
     user_id: Option<i64>,
     filters: &CatalogFilters<'_>,
 ) -> Result<Option<(i64, String)>, sqlx::Error> {
-    let search = filters.search.map(like_literal);
+    let search = filters.search.map(super::search::patterns);
     sqlx::query_as(concat!(
         "SELECT e.id, c.slug",
         catalog_from!(),

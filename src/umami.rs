@@ -19,10 +19,13 @@ const TOKEN_KEY: &str = "umami:token";
 const TOKEN_TTL_SECS: i64 = 12 * 3600;
 const TIMEOUT: Duration = Duration::from_secs(5);
 
+#[derive(Clone)]
 pub struct Umami<'a> {
     config: &'a UmamiConfig,
     redis: &'a fred::prelude::Client,
     http: reqwest::Client,
+    /// The website asked about: the site's own, or a project's.
+    website_id: &'a str,
 }
 
 /// Visitors and page views over a period.
@@ -41,7 +44,16 @@ impl<'a> Umami<'a> {
             config,
             redis,
             http,
+            website_id: &config.website_id,
         })
+    }
+
+    /// The same client (and token) for another website of the instance.
+    pub fn for_website(&self, website_id: &'a str) -> Self {
+        Self {
+            website_id,
+            ..self.clone()
+        }
     }
 
     /// When the website was created in Umami: the start of the measures.
@@ -94,8 +106,30 @@ impl<'a> Umami<'a> {
         to: DateTime<Utc>,
         limit: u32,
     ) -> Option<Vec<(String, i64)>> {
+        self.metrics("path", from, to, limit).await
+    }
+
+    /// The custom events the site sends (`umami.track`), with how many
+    /// times each was sent, most frequent first.
+    pub async fn events(
+        &self,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+        limit: u32,
+    ) -> Option<Vec<(String, i64)>> {
+        self.metrics("event", from, to, limit).await
+    }
+
+    /// `metrics?type=…`: the values of one dimension, with their counts.
+    async fn metrics(
+        &self,
+        kind: &str,
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+        limit: u32,
+    ) -> Option<Vec<(String, i64)>> {
         let mut query = period(from, to);
-        query.push(("type", "path".to_owned()));
+        query.push(("type", kind.to_owned()));
         query.push(("limit", limit.to_string()));
         let data = self.get("metrics", &query).await?;
         Some(
@@ -111,7 +145,7 @@ impl<'a> Umami<'a> {
         let url = format!(
             "{}/api/websites/{}/{path}",
             self.config.url,
-            crate::links::encode(&self.config.website_id, false)
+            crate::links::encode(self.website_id, false)
         );
         let url = url.trim_end_matches('/').to_owned();
         let token = self.token(false).await?;
