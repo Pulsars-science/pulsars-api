@@ -263,8 +263,7 @@ paths:
         - name: available_in
           in: query
           description: |
-            Only courses that have a translation in this language. `fr`
-            matches every course (French is the source language).
+            Only courses written in this language or translated into it.
           schema: { $ref: '#/components/schemas/LangCode' }
         - name: theme
           in: query
@@ -5710,9 +5709,11 @@ components:
       name: lang
       in: query
       description: |
-        Language of the content. Absent → original language (`fr`). Falls back
-        to French per object and per field when a translation is missing; each
-        object says what it got in its own `lang` field.
+        Language of the content. Absent → `fr`. An object of a course that
+        has no text in this language is served in English when it has an
+        English text, else in the language its course is written in; other
+        content falls back to French. Each object says what it got in its
+        own `lang` field.
       schema: { $ref: '#/components/schemas/LangCode' }
     Limit:
       name: limit
@@ -6487,7 +6488,7 @@ components:
         available_langs:
           type: array
           items: { $ref: '#/components/schemas/LangCode' }
-          description: '`fr` always; `en` when a course-level translation exists.'
+          description: The language the course is written in (`fr` for most), and those with a course-level translation, in the order of `LangCode`.
         published_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
         web_url: { type: string, format: uri }

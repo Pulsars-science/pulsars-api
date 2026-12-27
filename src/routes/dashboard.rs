@@ -217,7 +217,7 @@ async fn movements_of(
                FROM contenu.lessons l WHERE l.id = ANY($1)",
         )
         .bind(&lesson_ids)
-        .bind(lang.translation())
+        .bind(lang.code())
         .fetch_all(&state.db)
         .await?;
         rows.into_iter()

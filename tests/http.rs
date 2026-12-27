@@ -1430,7 +1430,7 @@ async fn resources_filters() {
 }
 
 #[tokio::test]
-async fn russian_is_served_field_by_field_with_french_fallback() {
+async fn russian_is_served_field_by_field_with_a_fallback() {
     let Some(app) = content_app().await else {
         return;
     };
@@ -1440,7 +1440,7 @@ async fn russian_is_served_field_by_field_with_french_fallback() {
     let course = &body["data"];
     assert_eq!(course["lang"], "ru");
     assert_eq!(course["title"], "Основы вычислений");
-    // Empty in Russian: the French text.
+    // Empty in Russian: the text as written, in French.
     assert!(
         course["description"]
             .as_str()
@@ -1448,8 +1448,11 @@ async fn russian_is_served_field_by_field_with_french_fallback() {
         "{course}"
     );
     assert_eq!(course["available_langs"], json!(["fr", "en", "ru"]));
-    // No Russian chapter title: French, and said so.
-    assert_eq!(course["chapters"][0]["lang"], "fr");
+    // No Russian chapter title: the English one, and said so.
+    assert_eq!(course["chapters"][0]["lang"], "en");
+    assert_eq!(course["chapters"][0]["title"], "The order of operations");
+    // Neither Russian nor English: French.
+    assert_eq!(course["chapters"][1]["lang"], "fr");
 
     let (_, _, body) = get_json(&app, "/v1/courses?available_in=ru").await;
     assert_eq!(field(&body, "slug"), [json!("les-bases-du-calcul")]);
