@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Pulsars API
-  version: 0.13.0
+  version: 0.14.0
   summary: The back end of pulsars.science and its game server.
   description: |
     The API of https://pulsars.science. It owns the database and serves
@@ -263,8 +263,7 @@ paths:
         - name: available_in
           in: query
           description: |
-            Only courses that have a translation in this language. `fr`
-            matches every course (French is the source language).
+            Only courses written in this language or translated into it.
           schema: { $ref: '#/components/schemas/LangCode' }
         - name: theme
           in: query
@@ -4348,6 +4347,64 @@ paths:
         '401': { $ref: '#/components/responses/SessionInvalid' }
         '403': { $ref: '#/components/responses/AdminOnly' }
         '404': { $ref: '#/components/responses/NotFound' }
+  /v1/admin/login-calendar:
+    get:
+      tags: [admin]
+      operationId: getAdminLoginCalendar
+      summary: The days of the login calendar
+      parameters:
+        - $ref: '#/components/parameters/SessionToken'
+      responses:
+        '200':
+          description: The days, in order
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AdminLoginCalendar' }
+              example: { data: { days: [{ day: 1, amount: 5, name: null }, { day: 2, amount: 10, name: Bonus }] } }
+        '401': { $ref: '#/components/responses/SessionInvalid' }
+        '403': { $ref: '#/components/responses/AdminOnly' }
+    put:
+      tags: [admin]
+      operationId: replaceAdminLoginCalendar
+      summary: Replaces the days of the login calendar
+      description: |
+        The array's order is the days' (`docs/contract/brains.md` §2).
+        Members keep their place; one whose last day no longer exists
+        starts again at day 1. A blank name is no name.
+      parameters:
+        - $ref: '#/components/parameters/SessionToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [days]
+              properties:
+                days:
+                  type: array
+                  minItems: 1
+                  maxItems: 60
+                  items:
+                    type: object
+                    required: [amount]
+                    properties:
+                      amount: { type: integer, minimum: 1, maximum: 100000 }
+                      name: { type: [string, 'null'], maxLength: 60 }
+            example: { days: [{ amount: 5, name: null }, { amount: 10, name: Bonus }] }
+      responses:
+        '200':
+          description: The days as stored
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AdminLoginCalendar' }
+        '400':
+          description: '`invalid-body` problem: no day or more than 60 (`days`, code `out_of_range`), an amount that is not an integer from 1 to 100000 (`days[i].amount`, `out_of_range`), a name over 60 characters (`days[i].name`, `too_long`).'
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '401': { $ref: '#/components/responses/SessionInvalid' }
+        '403': { $ref: '#/components/responses/AdminOnly' }
   /v1/admin/reports:
     get:
       tags: [admin]
@@ -4761,7 +4818,8 @@ paths:
       description: |
         The movements of the dashboard, paginated by cursor. Any session.
         `reason` is the ledger's (`lecon`, `partie`, `victoire`, `saison`,
-        `casino`, `langue`, `ajustement`), for the front end to name.
+        `casino`, `langue`, `ajustement`, `connexion`), for the front end to
+        name.
       parameters:
         - $ref: '#/components/parameters/SessionToken'
         - $ref: '#/components/parameters/Lang'
@@ -4770,6 +4828,87 @@ paths:
       responses:
         '200': { description: '`{"data": [BrainMovement], "next_cursor"}`' }
         '401': { $ref: '#/components/responses/SessionInvalid' }
+
+  /v1/me/login-calendar:
+    get:
+      tags: [dashboard]
+      operationId: getMyLoginCalendar
+      summary: The login calendar and where the member is
+      description: |
+        The days of the login calendar (`docs/contract/brains.md` §2) and
+        the member's place: one day to take per UTC day they come, in
+        order, day 1 again after the last one. Any session.
+      parameters:
+        - $ref: '#/components/parameters/SessionToken'
+      responses:
+        '200':
+          description: The calendar
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [days, day, claimed_today, brains]
+                    properties:
+                      earned: { type: integer, minimum: 0, description: 'Only in the answer to a claim.' }
+                      days:
+                        type: array
+                        items: { $ref: '#/components/schemas/LoginCalendarDay' }
+                      day: { type: integer, minimum: 1, description: 'The day to take today, or the one taken today.' }
+                      claimed_today: { type: boolean }
+                      brains: { type: integer, minimum: 0 }
+              example:
+                data:
+                  days: [{ day: 1, amount: 5, name: null }, { day: 2, amount: 10, name: null }]
+                  day: 2
+                  claimed_today: false
+                  brains: 47
+        '401': { $ref: '#/components/responses/SessionInvalid' }
+
+  /v1/me/login-calendar/claims:
+    post:
+      tags: [dashboard]
+      operationId: claimMyLoginCalendarDay
+      summary: Takes today's day of the login calendar
+      description: |
+        Credits the brains of the member's day (ledger reason `connexion`,
+        key `connexion:<UTC date>`, details `{"day": n}`), once per UTC
+        day: `earned` is 0 when today's was taken already. No body. Any
+        session.
+      parameters:
+        - $ref: '#/components/parameters/SessionToken'
+      responses:
+        '200':
+          description: What the claim paid, and the calendar after it
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [days, day, claimed_today, brains]
+                    properties:
+                      earned: { type: integer, minimum: 0, description: 'Only in the answer to a claim.' }
+                      days:
+                        type: array
+                        items: { $ref: '#/components/schemas/LoginCalendarDay' }
+                      day: { type: integer, minimum: 1, description: 'The day to take today, or the one taken today.' }
+                      claimed_today: { type: boolean }
+                      brains: { type: integer, minimum: 0 }
+              example:
+                data:
+                  earned: 10
+                  days: [{ day: 1, amount: 5, name: null }, { day: 2, amount: 10, name: null }]
+                  day: 2
+                  claimed_today: true
+                  brains: 57
+        '401': { $ref: '#/components/responses/SessionInvalid' }
+        '404': { $ref: '#/components/responses/NotFound' }
 
   /v1/leaderboard/xp:
     get:
@@ -5570,9 +5709,11 @@ components:
       name: lang
       in: query
       description: |
-        Language of the content. Absent → original language (`fr`). Falls back
-        to French per object and per field when a translation is missing; each
-        object says what it got in its own `lang` field.
+        Language of the content. Absent → `fr`. An object of a course that
+        has no text in this language is served in English when it has an
+        English text, else in the language its course is written in; other
+        content falls back to French. Each object says what it got in its
+        own `lang` field.
       schema: { $ref: '#/components/schemas/LangCode' }
     Limit:
       name: limit
@@ -6198,6 +6339,24 @@ components:
       properties:
         expires_at: { type: string, format: date-time }
         remember: { type: boolean }
+    LoginCalendarDay:
+      type: object
+      required: [day, amount, name]
+      properties:
+        day: { type: integer, minimum: 1, maximum: 60 }
+        amount: { type: integer, minimum: 1, maximum: 100000, description: Brains the day pays. }
+        name: { type: [string, 'null'], maxLength: 60 }
+    AdminLoginCalendar:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: object
+          required: [days]
+          properties:
+            days:
+              type: array
+              items: { $ref: '#/components/schemas/LoginCalendarDay' }
     Problem:
       type: object
       description: RFC 9457 problem details.
@@ -6329,7 +6488,7 @@ components:
         available_langs:
           type: array
           items: { $ref: '#/components/schemas/LangCode' }
-          description: '`fr` always; `en` when a course-level translation exists.'
+          description: The language the course is written in (`fr` for most), and those with a course-level translation, in the order of `LangCode`.
         published_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
         web_url: { type: string, format: uri }

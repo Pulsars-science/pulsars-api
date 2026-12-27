@@ -6,6 +6,37 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-27
+
+### Upgrading
+
+- Run `pulsars-api migrate` before restarting the service: `contenu.courses`
+  gets `langue`, the language a course is written in (`fr` for every
+  existing course).
+- Run `pulsars-api migrate` before restarting the service: the login
+  calendar is a new table, `site.calendrier_connexion`, with its 30 days.
+
+### Added
+
+- A course may be written in another language than French
+  (`contenu.courses.langue`): `available_langs` lists that language and the
+  course's translations, `available_in` counts it, and `content check` asks
+  for no translation into it. `content translate` skips such courses.
+- The login calendar (`docs/contract/brains.md` §2): `GET
+  /v1/me/login-calendar` gives its days and where the member is, `POST
+  /v1/me/login-calendar/claims` takes today's day and pays its brains
+  (once per UTC day, ledger reason `connexion`; a day missed costs
+  nothing, and the calendar starts again after its last day).
+- `GET` and `PUT /v1/admin/login-calendar`: the admins read and replace
+  the days (1 to 60, each 1 to 100000 brains, with an optional name).
+
+### Changed
+
+- A course, chapter, lesson or exercise asked in a language it does not
+  have is served in English when it has an English text, and only then in
+  the language the course is written in; `lang` says which. It used to fall
+  back to French directly.
+
 ## [0.13.0] - 2026-12-27
 
 ### Added
@@ -692,7 +723,8 @@ archive's `sql/`), `pg_hba.conf` and `/etc/pulsars-api/migrate.env`, then
 - `GET /healthz` answers 503 (`down`) until Laravel's JWKS has been loaded
   once.
 
-[Unreleased]: https://github.com/Pulsars-science/pulsars-api/compare/v0.13.0...HEAD
+[Unreleased]: https://github.com/Pulsars-science/pulsars-api/compare/v0.14.0...HEAD
+[0.14.0]: https://github.com/Pulsars-science/pulsars-api/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/Pulsars-science/pulsars-api/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/Pulsars-science/pulsars-api/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/Pulsars-science/pulsars-api/compare/v0.10.0...v0.11.0

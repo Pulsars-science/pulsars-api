@@ -26,7 +26,7 @@ use axum::response::Response;
 use serde::{Deserialize, Serialize};
 
 use super::exercises::parse_id;
-use super::public::{served, translated};
+use super::public::{served_code, translated};
 use super::site::{self, Rewards, not_found, ok, rewarded};
 use crate::auth::member::{Member, Verified};
 use crate::db::learning::{self, CourseRow, percent};
@@ -164,7 +164,7 @@ async fn summary(
     course: &CourseRow,
     lang: super::params::Lang,
 ) -> Result<Progress, ApiError> {
-    let lessons = learning::lessons(&state.db, course.id, lang.translation()).await?;
+    let lessons = learning::lessons(&state.db, course.id, Some(lang.code())).await?;
     let completed_lesson_ids = learning::done_lessons(&state.db, user_id, course.id).await?;
     let enrollment = learning::enrollment(&state.db, user_id, course.id).await?;
     let resume_lesson = lessons
@@ -172,11 +172,11 @@ async fn summary(
         .find(|l| !completed_lesson_ids.contains(&l.id))
         .or_else(|| lessons.first())
         .map(|l| {
-            let (title, is_tr) = translated(l.title.clone(), l.tr_title.clone());
+            let title = translated(l.title.clone(), l.tr_title.clone()).0;
             LessonRef {
                 slug: l.slug.clone(),
                 title,
-                lang: served(lang, is_tr),
+                lang: served_code(&l.lang),
             }
         });
     let total = i64::try_from(lessons.len()).unwrap_or(i64::MAX);

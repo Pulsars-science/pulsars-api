@@ -23,7 +23,7 @@ database pulsars
 
 | Schema | Tables |
 |---|---|
-| `site` | `users`, `auth_sessions`, `email_tokens`, `comptes_sociaux`, `roles`, `role_user`, `enrollments`, `lesson_progress`, `exercise_attempts`, `cerveaux_mouvements`, `game_results`, `forum_themes`, `questions`, `answers`, `forum_votes`, `forum_translations`, `abonnements`, `friendships`, `rooms`, `room_members`, `room_invites`, `room_messages`, `direct_conversations`, `direct_messages`, `signalements`, `suggestions`, `demandes_ressources`, `reglages`, `http_daily`, `http_errors`, `http_routes`, `content_views`, `page_views`, `security_events`, `consents` |
+| `site` | `users`, `auth_sessions`, `email_tokens`, `comptes_sociaux`, `roles`, `role_user`, `enrollments`, `lesson_progress`, `exercise_attempts`, `cerveaux_mouvements`, `calendrier_connexion`, `game_results`, `forum_themes`, `questions`, `answers`, `forum_votes`, `forum_translations`, `abonnements`, `friendships`, `rooms`, `room_members`, `room_invites`, `room_messages`, `direct_conversations`, `direct_messages`, `signalements`, `suggestions`, `demandes_ressources`, `reglages`, `http_daily`, `http_errors`, `http_routes`, `content_views`, `page_views`, `security_events`, `consents` |
 | `contenu` | `courses`, `chapters`, `lessons`, `exercises`, `exams`, `exam_parties`, `ressources`, `actualites`, `contenu_translations`, `fichiers`, `telechargements`, `licences`, `matieres`, `sources_officielles` |
 | `game` | `matches`, `match_players`, `ratings`, `seasons`, `_sqlx_migrations` |
 | `langues` | `languages`, `levels`, `words`, `events` |
@@ -137,6 +137,9 @@ Response fields, with their types and meaning, are in `openapi.yaml`.
 - No domain → subject → topic taxonomy: subject and topic are derived from
   a course's single `theme` string (`"<Subject> – <Topic>"`).
 - No level column on courses: derived from tags with two spellings.
+- `contenu.courses.langue` is the language a course is written in (`fr` by
+  default): its own columns and those of its chapters, lessons and exercises
+  hold that language, `contenu_translations` the others.
 - Topic names have no translation.
 - QCM option texts, exam titles and exam descriptions are not translatable.
 - Lesson slug uniqueness is per chapter, not per course (unique per course

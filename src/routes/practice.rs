@@ -23,7 +23,7 @@ use serde_json::{Value, json};
 use super::courses::timestamp;
 use super::exercises::{Exercise, parse_id, to_exercise};
 use super::params::{DIFFICULTIES, EXERCISE_TYPES, Lang, MAX_PAGE, Params};
-use super::public::{Page, served, translated};
+use super::public::{Page, served_code, translated};
 use super::site::{self, Rewards, not_found, ok, rewarded};
 use crate::auth::member::{MaybeMember, Member, Verified};
 use crate::db::exercises;
@@ -229,10 +229,13 @@ fn shown_answer(stored: Value) -> Value {
     }
 }
 
-fn solution(key: &AnswerKeyRow, lang: Lang) -> (Option<String>, &'static str) {
+fn solution(key: &AnswerKeyRow) -> (Option<String>, &'static str) {
     match (&key.tr_solution_md, &key.solution_md) {
-        (Some(tr), _) => (Some(tr.clone()), served(lang, true)),
-        (None, original) => (original.clone(), served(lang, false)),
+        (Some(tr), _) => (
+            Some(tr.clone()),
+            served_code(key.tr_solution_lang.as_deref().unwrap_or(&key.source_lang)),
+        ),
+        (None, original) => (original.clone(), served_code(&key.source_lang)),
     }
 }
 
@@ -244,7 +247,7 @@ async fn answer_key(
 ) -> Result<AnswerKeyRow, ApiError> {
     let missing = || not_found(format!("No published exercise has the id '{id}'."), path);
     let id = parse_id(id).ok_or_else(missing)?;
-    practice::answer_key(&state.db, id, lang.translation())
+    practice::answer_key(&state.db, id, Some(lang.code()))
         .await?
         .ok_or_else(missing)
 }
@@ -260,7 +263,7 @@ pub async fn mine(
     let lang = site::lang(query.as_deref())?;
     let key = answer_key(&state, &id, lang, uri.path()).await?;
     let attempts = practice::attempts(&state.db, member.id(), key.id).await?;
-    let (solution_md, served_lang) = solution(&key, lang);
+    let (solution_md, served_lang) = solution(&key);
     let tried = attempts.count > 0;
     Ok(ok(ExerciseState {
         attempt_count: attempts.count,
@@ -316,7 +319,7 @@ pub async fn attempt(
     )
     .await?;
     let attempts = practice::attempts(&state.db, member.id(), key.id).await?;
-    let (solution_md, served_lang) = solution(&key, lang);
+    let (solution_md, served_lang) = solution(&key);
     let xp = if correct == Some(true) && !solved_before {
         EXERCISE_XP
     } else {
@@ -475,12 +478,12 @@ impl Query {
     }
 }
 
-fn card(row: CardRow, lang: Lang) -> Card {
-    let (title, is_tr) = translated(row.title, row.tr_title);
-    let (course_title, course_tr) = translated(row.course_title, row.tr_course_title);
+fn card(row: CardRow) -> Card {
+    let title = translated(row.title, row.tr_title).0;
+    let course_title = translated(row.course_title, row.tr_course_title).0;
     Card {
         id: row.id,
-        lang: served(lang, is_tr),
+        lang: served_code(&row.lang),
         title,
         auto_corrected: row.kind != "reponse_libre",
         kind: row.kind,
@@ -488,7 +491,7 @@ fn card(row: CardRow, lang: Lang) -> Card {
         course: CourseRef {
             slug: row.course_slug,
             title: course_title,
-            lang: served(lang, course_tr),
+            lang: served_code(&row.course_lang),
         },
         theme: row.theme,
         difficulty: row.difficulty,
@@ -508,18 +511,17 @@ pub async fn catalog(
     let limit = i64::from(PER_PAGE);
     let (rows, total) = practice::catalog(
         &state.db,
-        query.lang.translation(),
+        Some(query.lang.code()),
         user_id,
         &query.filters(user_id.is_some()),
         limit,
         i64::from(query.page - 1) * limit,
     )
     .await?;
-    let lang = query.lang;
     Ok(super::auth::no_store(
         StatusCode::OK,
         &Page {
-            data: rows.into_iter().map(|r| card(r, lang)).collect::<Vec<_>>(),
+            data: rows.into_iter().map(card).collect::<Vec<_>>(),
             next_cursor: None,
             total: Some(total),
         },
@@ -538,10 +540,10 @@ pub async fn random(
     let picked = practice::random(&state.db, user_id, &query.filters(user_id.is_some()))
         .await?
         .ok_or_else(|| not_found("No exercise matches these filters.", uri.path()))?;
-    let row = exercises::find(&state.db, query.lang.translation(), picked.0)
+    let row = exercises::find(&state.db, Some(query.lang.code()), picked.0)
         .await?
         .ok_or_else(|| not_found("No exercise matches these filters.", uri.path()))?;
-    let exercise: Exercise = to_exercise(row, query.lang);
+    let exercise: Exercise = to_exercise(row);
     Ok(ok(exercise))
 }
 
