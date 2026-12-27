@@ -485,6 +485,10 @@ pub fn router(state: AppState) -> Router {
             post(admin::certifications::unpublish),
         )
         .route(
+            "/v1/admin/certifications/{slug}/certificates",
+            post(admin::certifications::grant),
+        )
+        .route(
             "/v1/admin/certificates/{code}/revocation",
             put(admin::certifications::revoke).delete(admin::certifications::restore),
         )

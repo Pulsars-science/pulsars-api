@@ -636,6 +636,85 @@ async fn a_member_takes_a_signed_certificate_once_everything_is_done() {
 }
 
 #[tokio::test]
+async fn an_admin_gives_a_certificate_to_a_member() {
+    let Some(env) = Env::new().await else { return };
+    let admin = env.member().verified().role("admin").create().await;
+    let grace = env.member().verified().create().await;
+    let course = course(&env, &admin).await;
+    let slug = certification(&env, &admin, &[&course.slug]).await;
+    let grant = format!("/v1/admin/certifications/{slug}/certificates");
+
+    // Only an admin, a known member and a name.
+    let (status, _) = Call::post(&grant)
+        .member(&grace)
+        .json(json!({"member": grace.pseudo, "name": "Grace Hopper"}))
+        .send(&env.app)
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    for body in [
+        json!({"name": "Grace Hopper"}),
+        json!({"member": "personne-de-ce-nom", "name": "Grace Hopper"}),
+        json!({"member": grace.pseudo}),
+    ] {
+        let (status, refused) = Call::post(&grant)
+            .member(&admin)
+            .json(body)
+            .send(&env.app)
+            .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");
+    }
+
+    // Grace did nothing of the course: she is given it all the same.
+    let (status, given) = Call::post(&grant)
+        .member(&admin)
+        .json(json!({"member": grace.pseudo.to_uppercase(), "name": "  Grace   Hopper "}))
+        .send(&env.app)
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{given}");
+    assert_eq!(given["data"]["certificate_count"], 1);
+    assert_eq!(given["data"]["certificates"][0]["name"], "Grace Hopper");
+    assert_eq!(given["data"]["certificates"][0]["pseudo"], grace.pseudo);
+    let code = given["data"]["certificates"][0]["code"]
+        .as_str()
+        .expect("code")
+        .to_owned();
+
+    // It is signed as any other, and it is hers.
+    let (_, checked) = Call::get(format!("/v1/certificates/{code}"))
+        .send(&env.app)
+        .await;
+    assert_eq!(checked["data"]["status"], "valid", "{checked}");
+    assert_eq!(checked["data"]["signature"]["check"], "valid", "{checked}");
+    let (_, mine) = Call::get("/v1/me/certificates")
+        .member(&grace)
+        .send(&env.app)
+        .await;
+    assert_eq!(mine["data"][0]["code"], code.as_str());
+
+    // Once per member.
+    let (status, twice) = Call::post(&grant)
+        .member(&admin)
+        .json(json!({"member": grace.pseudo, "name": "Grace Hopper"}))
+        .send(&env.app)
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{twice}");
+    assert_eq!(twice["reason"], "already_certified");
+    let (status, _) = Call::post("/v1/admin/certifications/aucune/certificates")
+        .member(&admin)
+        .json(json!({"member": grace.pseudo, "name": "Grace Hopper"}))
+        .send(&env.app)
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    sqlx::query("DELETE FROM site.certificats WHERE code = $1")
+        .bind(&code)
+        .execute(&env.db)
+        .await
+        .expect("certificate removed");
+    remove(&env, &course, &[&slug]).await;
+}
+
+#[tokio::test]
 async fn certificates_are_for_verified_members_and_admin_routes_for_admins() {
     let Some(env) = Env::new().await else { return };
     let admin = env.member().verified().role("admin").create().await;
