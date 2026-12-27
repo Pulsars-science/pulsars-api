@@ -557,7 +557,7 @@ async fn a_member_takes_a_signed_certificate_once_everything_is_done() {
     // Anyone holding the code checks it, however it is typed.
     let typed = format!(
         "{}-{}-{}",
-        &code[..4].to_lowercase(),
+        code[..4].to_lowercase(),
         &code[4..8],
         &code[8..]
     );
