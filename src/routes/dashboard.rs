@@ -81,8 +81,8 @@ pub struct Brains {
 pub struct BrainMovement {
     pub id: i64,
     pub date: String,
-    /// `lecon`, `partie`, `victoire`, `saison`, `casino`, `langue`: the
-    /// front ends name them.
+    /// `lecon`, `partie`, `victoire`, `saison`, `casino`, `langue`,
+    /// `ajustement`: the front ends name them.
     pub reason: String,
     pub amount: i32,
     /// The lesson's title in `lang`, while the lesson exists.

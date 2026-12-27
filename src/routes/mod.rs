@@ -449,6 +449,7 @@ pub fn router(state: AppState) -> Router {
             "/v1/admin/members/{id}/roles/{slug}",
             put(admin::roles::grant).delete(admin::roles::revoke),
         )
+        .route("/v1/admin/brains/grants", post(admin::brains::grant))
         .route("/v1/admin/reports", get(admin::queues::reports))
         .route("/v1/admin/reports/{id}", patch(admin::queues::file_report))
         .route("/v1/admin/suggestions", get(admin::queues::suggestions))

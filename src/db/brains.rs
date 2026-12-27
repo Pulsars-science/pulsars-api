@@ -20,6 +20,8 @@ pub const WIN: i32 = 3;
 pub const MATCH_DAILY_CAP: i32 = 20;
 /// A lesson finished in the languages section, by a member.
 pub const LANGUAGE_LESSON: i32 = 5;
+/// Most brains an admin gives in one grant.
+pub const GRANT_MAX: i32 = 100_000;
 
 /// The reward of a rank in the monthly standings of a subject.
 pub fn season_reward(rank: i64) -> i32 {
@@ -170,6 +172,31 @@ pub async fn credit_language_lesson(
         "langue",
         &format!("langue:{attempt}"),
         json!({"language": language, "level": level}),
+        at,
+    )
+    .await?;
+    Ok(Some(credited))
+}
+
+/// Brains an admin gives (`ajustement`), under a key of its own: every
+/// grant is a new movement. `None` when the account no longer exists.
+pub async fn grant(
+    conn: &mut PgConnection,
+    user_id: i64,
+    amount: i32,
+    by: i64,
+    at: DateTime<Utc>,
+) -> Result<Option<i32>, sqlx::Error> {
+    if lock_user(conn, user_id).await?.is_none() {
+        return Ok(None);
+    }
+    let credited = credit(
+        conn,
+        user_id,
+        amount,
+        "ajustement",
+        &format!("ajustement:{}", uuid::Uuid::new_v4()),
+        json!({"by": by}),
         at,
     )
     .await?;

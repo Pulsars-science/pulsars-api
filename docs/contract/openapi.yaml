@@ -4300,6 +4300,54 @@ paths:
         '403': { $ref: '#/components/responses/AdminOnly' }
         '404': { $ref: '#/components/responses/NotFound' }
         '422': { $ref: '#/components/responses/InvalidFields' }
+  /v1/admin/brains/grants:
+    post:
+      tags: [admin]
+      operationId: grantAdminBrains
+      summary: Gives brains to an account
+      description: |
+        One ledger movement per call (`docs/contract/brains.md` §2): reason
+        `ajustement`, key `ajustement:<uuid>`, details `{"by": <admin id>}`.
+        The pseudo is matched exactly, else ignoring case when a single
+        account matches; `404` otherwise. Giving only: `amount` from 1 to
+        100000, else `400` `invalid-body`.
+      parameters:
+        - $ref: '#/components/parameters/SessionToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [pseudo, amount]
+              properties:
+                pseudo: { type: string, example: jikuji }
+                amount: { type: integer, minimum: 1, maximum: 100000, example: 50 }
+      responses:
+        '200':
+          description: The account's pseudo as stored, the amount given and its new balance
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [pseudo, amount, brains]
+                    properties:
+                      pseudo: { type: string }
+                      amount: { type: integer }
+                      brains: { type: integer }
+              example: { data: { pseudo: jikuji, amount: 50, brains: 92 } }
+        '400':
+          description: '`invalid-body` problem: a missing pseudo, or an amount that is not an integer from 1 to 100000 (code `out_of_range`).'
+          content:
+            application/problem+json:
+              schema: { $ref: '#/components/schemas/Problem' }
+        '401': { $ref: '#/components/responses/SessionInvalid' }
+        '403': { $ref: '#/components/responses/AdminOnly' }
+        '404': { $ref: '#/components/responses/NotFound' }
   /v1/admin/reports:
     get:
       tags: [admin]
@@ -4713,7 +4761,7 @@ paths:
       description: |
         The movements of the dashboard, paginated by cursor. Any session.
         `reason` is the ledger's (`lecon`, `partie`, `victoire`, `saison`,
-        `casino`, `langue`), for the front end to name.
+        `casino`, `langue`, `ajustement`), for the front end to name.
       parameters:
         - $ref: '#/components/parameters/SessionToken'
         - $ref: '#/components/parameters/Lang'

@@ -1,4 +1,5 @@
-//! Brains earned in the languages section (`POST /v1/languages/me/lessons`),
+//! Brains earned in the languages section (`POST /v1/languages/me/lessons`)
+//! and given by an admin (`POST /v1/admin/brains/grants`),
 //! `docs/contract/brains.md` §2. Mandarin `hsk-1` comes with the `langues`
 //! migration.
 
@@ -8,7 +9,7 @@ mod common;
 
 use axum::http::{StatusCode, header};
 use chrono::Utc;
-use common::{Call, Env, TestMember};
+use common::{Call, Env, TestMember, codes};
 use pulsars_api::auth::token::testing;
 use serde_json::{Value, json};
 
@@ -164,4 +165,111 @@ async fn the_languages_front_end_may_call_from_a_browser() {
         .unwrap()
         .to_ascii_lowercase();
     assert!(allowed.contains("authorization"), "{allowed}");
+}
+
+// --- Grants --------------------------------------------------------------------
+
+async fn grant(env: &Env, admin: &TestMember, body: Value) -> (StatusCode, Value) {
+    Call::post("/v1/admin/brains/grants")
+        .service()
+        .member(admin)
+        .json(body)
+        .send(&env.app)
+        .await
+}
+
+#[tokio::test]
+async fn an_admin_gives_brains_to_an_account() {
+    let Some(env) = Env::new().await else { return };
+    let admin = env.member().verified().role("admin").create().await;
+    let ada = env.member().verified().create().await;
+
+    let (status, body) = grant(&env, &admin, json!({"pseudo": ada.pseudo, "amount": 50})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["data"],
+        json!({"pseudo": ada.pseudo, "amount": 50, "brains": 50})
+    );
+
+    // Any case finds the account; the answer gives its pseudo as stored.
+    let (status, body) = grant(
+        &env,
+        &admin,
+        json!({"pseudo": ada.pseudo.to_uppercase(), "amount": 7}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["data"],
+        json!({"pseudo": ada.pseudo, "amount": 7, "brains": 57})
+    );
+
+    let rows = movements(&env, ada.id).await;
+    assert_eq!(rows.len(), 2);
+    for (row, amount) in rows.iter().zip([50, 7]) {
+        assert_eq!(row.0, "ajustement");
+        assert!(row.1.starts_with("ajustement:"), "{}", row.1);
+        assert_eq!(row.2, amount);
+        assert_eq!(row.3, json!({"by": admin.id}));
+    }
+    assert_ne!(rows[0].1, rows[1].1, "every grant has its own key");
+
+    let (_, body) = Call::get("/v1/me/brains")
+        .session(&ada.token)
+        .send(&env.app)
+        .await;
+    assert_eq!(body["data"][0]["reason"], "ajustement");
+}
+
+#[tokio::test]
+async fn grants_refuse_unknown_pseudos_and_bad_amounts() {
+    let Some(env) = Env::new().await else { return };
+    let admin = env.member().verified().role("admin").create().await;
+    let ada = env.member().verified().create().await;
+
+    let (status, body) = grant(
+        &env,
+        &admin,
+        json!({"pseudo": format!("nobody-{}", common::unique()), "amount": 5}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+
+    for amount in [json!(0), json!(-5), json!(100_001), json!(1.5), json!("10")] {
+        let (status, body) = grant(
+            &env,
+            &admin,
+            json!({"pseudo": ada.pseudo, "amount": amount}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{amount}: {body}");
+        assert_eq!(
+            body["type"],
+            "https://api.pulsars.science/problems/invalid-body"
+        );
+    }
+    let (_, body) = grant(&env, &admin, json!({"pseudo": ada.pseudo, "amount": 0})).await;
+    assert_eq!(
+        codes(&body),
+        [("amount".to_owned(), "out_of_range".to_owned())]
+    );
+    assert!(movements(&env, ada.id).await.is_empty());
+}
+
+#[tokio::test]
+async fn only_admins_give_brains() {
+    let Some(env) = Env::new().await else { return };
+    let member = env.member().verified().create().await;
+    let body = json!({"pseudo": member.pseudo, "amount": 5});
+
+    let (status, _) = Call::post("/v1/admin/brains/grants")
+        .service()
+        .json(body.clone())
+        .send(&env.app)
+        .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    let (status, _) = grant(&env, &member, body).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(movements(&env, member.id).await.is_empty());
 }

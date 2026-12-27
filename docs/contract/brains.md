@@ -13,7 +13,8 @@ member's movements. Each credit is written in the transaction of what earns
 it: a lesson completed (`PUT /v1/me/courses/{slug}/lessons/{lesson}/completion`),
 a match ended (`game::store::finish`, with the `site.game_results` rows),
 a season closed (`game::season::close_month`), a lesson finished in the
-languages section (`POST /v1/languages/me/lessons`).
+languages section (`POST /v1/languages/me/lessons`), an admin's grant
+(`POST /v1/admin/brains/grants`).
 
 ### Table `site.cerveaux_mouvements`
 
@@ -22,9 +23,9 @@ languages section (`POST /v1/languages/me/lessons`).
 | `id` | bigint PK | |
 | `user_id` | FK `users.id`, cascade on delete | |
 | `montant` | int | positive = earned, negative = spent (shop, later) |
-| `raison` | string(32) | `lecon`, `partie`, `victoire`, `saison`, `casino`, `langue`, later `achat`, `ajustement` |
+| `raison` | string(32) | `lecon`, `partie`, `victoire`, `saison`, `casino`, `langue`, `ajustement`, later `achat` |
 | `cle` | string(120) | idempotency key, **unique per user** `(user_id, cle)` |
-| `details` | json nullable | e.g. `{"lesson_id": 42}`, `{"match_id": "…"}`, `{"season": "2026-10", "subject": "maths", "rank": 3}`, `{"language": "zh", "level": "hsk-1"}` |
+| `details` | json nullable | e.g. `{"lesson_id": 42}`, `{"match_id": "…"}`, `{"season": "2026-10", "subject": "maths", "rank": 3}`, `{"language": "zh", "level": "hsk-1"}`, `{"by": 7}` |
 | `created_at` | timestamp | |
 
 The balance is never negative: a spend checks it in the same transaction
@@ -46,6 +47,7 @@ and the API's public endpoints do not see it.
 | Daily cap on matches | **20 / UTC day** | | `partie` + `victoire` of the day of `ended_at`, summed; the credit is cut to what is left (a cut credit is stored with the reduced amount, a zero credit is not stored). |
 | Monthly duel season | see §3 | `saison:<YYYY-MM>:<subject>` | At the season close. |
 | Lesson finished in the languages section (accounts only) | **5** | `langue:<attempt>` | `POST /v1/languages/me/lessons` with a game token; `attempt` is a UUID the front end draws once per lesson finished, so a retry pays once. No daily cap. Reason `langue`. |
+| Admin grant | **1 to 100000** | `ajustement:<uuid>` | `POST /v1/admin/brains/grants` (admin session), a new key per grant; details `{"by": <admin id>}`. Reason `ajustement`. Giving only. |
 
 ## 3. Monthly duel season
 
