@@ -81,7 +81,8 @@ pub struct Brains {
 pub struct BrainMovement {
     pub id: i64,
     pub date: String,
-    /// `lecon`, `partie`, `victoire`, `saison`…
+    /// `lecon`, `partie`, `victoire`, `saison`, `casino`, `langue`,
+    /// `ajustement`: the front ends name them.
     pub reason: String,
     pub amount: i32,
     /// The lesson's title in `lang`, while the lesson exists.
@@ -487,6 +488,7 @@ pub async fn rewards() -> Response {
         "brains": {
             "lesson": brains::LESSON, "game": brains::MATCH, "victory": brains::WIN,
             "game_daily_cap": brains::MATCH_DAILY_CAP,
+            "language_lesson": brains::LANGUAGE_LESSON,
         },
     }))
 }

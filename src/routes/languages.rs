@@ -9,6 +9,10 @@
 //! `POST /v1/languages/events`, what learners do, sent anonymously by the
 //! front end; `GET /v1/languages/admin/stats`, the sums, for the admin
 //! dashboard.
+//!
+//! And the brains of a member who finishes a lesson there
+//! (`docs/contract/brains.md` §2): `POST /v1/languages/me/lessons`, with a
+//! game token.
 
 use axum::Json;
 use axum::body::Bytes;
@@ -19,9 +23,9 @@ use serde::{Deserialize, Serialize};
 
 use super::params::{Lang, Params};
 use super::public::{self, Data, PublicError, PublicResult, served, translated};
-use crate::auth::Admin;
-use crate::db::language_stats;
+use crate::auth::{self, Admin, AuthUser};
 use crate::db::languages::{self, Event, LanguageRow, LessonSection, LevelRow, TopicRow};
+use crate::db::{brains, language_stats};
 use crate::error::{ApiError, ParameterError};
 use crate::state::AppState;
 
@@ -574,6 +578,131 @@ pub async fn record_event(
     response
         .headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    Ok(response)
+}
+
+// --- Brains -----------------------------------------------------------------
+
+/// The body of `POST /v1/languages/me/lessons`, read leniently like
+/// [`EventBody`].
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct LessonBody {
+    language: Option<String>,
+    level: Option<String>,
+    attempt: Option<String>,
+}
+
+/// A checked lesson: where, and the attempt that makes it idempotent.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CheckedLesson {
+    pub language: String,
+    pub level: String,
+    pub attempt: uuid::Uuid,
+}
+
+impl LessonBody {
+    pub fn validate(self) -> Result<CheckedLesson, Vec<ParameterError>> {
+        let mut errors = Vec::new();
+        let mut text = |value: Option<String>, name: &str| match value {
+            Some(v) if !v.is_empty() && v.len() <= 32 => Some(v),
+            _ => {
+                errors.push(ParameterError {
+                    parameter: name.to_owned(),
+                    detail: "must be a short non-empty string".to_owned(),
+                    code: None,
+                });
+                None
+            }
+        };
+        let language = text(self.language, "language");
+        let level = text(self.level, "level");
+        let attempt = match self.attempt.as_deref().map(uuid::Uuid::parse_str) {
+            Some(Ok(id)) => Some(id),
+            _ => {
+                errors.push(ParameterError {
+                    parameter: "attempt".to_owned(),
+                    detail: "must be a UUID".to_owned(),
+                    code: None,
+                });
+                None
+            }
+        };
+        match (language, level, attempt) {
+            (Some(language), Some(level), Some(attempt)) => Ok(CheckedLesson {
+                language,
+                level,
+                attempt,
+            }),
+            _ => Err(errors),
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+struct LessonReward {
+    /// What this lesson credited: 0 for a replayed attempt.
+    earned: i32,
+    /// The balance after it.
+    brains: i64,
+}
+
+/// `POST /v1/languages/me/lessons`: a member finished a lesson; 5 brains,
+/// once per `attempt`.
+pub async fn lesson_finished(
+    State(state): State<AppState>,
+    AuthUser(claims): AuthUser,
+    OriginalUri(uri): OriginalUri,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let path = uri.path();
+    let user_id = auth::user_id(&claims.sub).ok_or_else(|| ApiError::Forbidden {
+        detail: "Sign in to earn brains.".to_owned(),
+        instance: Some(path.to_owned()),
+    })?;
+    let parsed: LessonBody = serde_json::from_slice(&body).map_err(|_| {
+        ApiError::InvalidBody(vec![ParameterError {
+            parameter: "body".to_owned(),
+            detail: "must be a JSON object".to_owned(),
+            code: None,
+        }])
+    })?;
+    let lesson = parsed.validate().map_err(ApiError::InvalidBody)?;
+
+    let mut tx = state.db.begin().await?;
+    if !languages::level_published(&mut tx, &lesson.language, &lesson.level).await? {
+        return Err(ApiError::NotFound {
+            detail: format!(
+                "No level `{}` exists in a published language `{}`.",
+                lesson.level, lesson.language
+            ),
+            instance: Some(path.to_owned()),
+        });
+    }
+    let earned = brains::credit_language_lesson(
+        &mut tx,
+        user_id,
+        &lesson.language,
+        &lesson.level,
+        lesson.attempt,
+        chrono::Utc::now(),
+    )
+    .await?
+    .ok_or_else(|| ApiError::NotFound {
+        detail: "The account of this token no longer exists.".to_owned(),
+        instance: Some(path.to_owned()),
+    })?;
+    let balance = brains::balance(&mut tx, user_id).await?;
+    tx.commit().await?;
+
+    let mut response = Json(LessonReward {
+        earned,
+        brains: balance,
+    })
+    .into_response();
+    let headers = response.headers_mut();
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.append(header::VARY, HeaderValue::from_static("Authorization"));
     Ok(response)
 }
 

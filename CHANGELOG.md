@@ -14,6 +14,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   content language (`?lang=ko`), as a forum translation target and as a
   target of `content translate`. Mail, game and flash messages have no
   Korean text and fall back.
+- `POST /v1/languages/me/lessons`: a signed-in member (game token) earns 5
+  brains for each lesson finished in the languages section (no daily cap);
+  the front end's `attempt` UUID makes a retry pay once (ledger reason
+  `langue`). The anonymous `POST /v1/languages/events` does not change.
+- `POST /v1/admin/brains/grants`: an admin gives 1 to 100000 brains to an
+  account named by its pseudo (ledger reason `ajustement`, the admin's id
+  in the details).
+- `GET /v1/rewards`: `brains.language_lesson`.
 
 ## [0.12.0] - 2026-12-26
 
