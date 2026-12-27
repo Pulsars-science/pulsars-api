@@ -66,7 +66,7 @@ impl Lang {
 pub const LANGS: &[&str] = &["fr", "en", "es", "ko", "ru", "zh"];
 pub const DIFFICULTIES: &[&str] = &["debutant", "intermediaire", "avance"];
 pub const LEVELS: &[&str] = &["college", "lycee", "superieur"];
-pub const EXERCISE_TYPES: &[&str] = &["qcm", "reponse_courte", "reponse_libre"];
+pub const EXERCISE_TYPES: &[&str] = &["qcm", "reponse_courte", "reponse_libre", "paires", "code"];
 pub const EXAM_TYPES: &[&str] = &["brevet", "bac", "blanc", "concours"];
 pub const EXAM_SUBJECTS: &[&str] = &[
     "mathematiques",

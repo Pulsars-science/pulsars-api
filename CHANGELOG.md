@@ -6,6 +6,35 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Upgrading
+
+- Run `pulsars-api migrate` before restarting the service: three new
+  tables, `contenu.certifications`, `contenu.certification_courses` and
+  `site.certificats`.
+- Certificates are signed with the key of the game tokens
+  (`JWT_SIGNING_KEY_FILE`). Keep that key: after a rotation, the
+  certificates it signed can no longer be checked
+  (`docs/contract/certifications.md` §3).
+
+### Added
+
+- Certifications (`docs/contract/certifications.md`): a path of courses a
+  member goes through to take a certificate in their name, signed by the
+  API (Ed25519). `GET /v1/certifications` and `/v1/certifications/{slug}`
+  (with the member's standing), `POST
+  /v1/certifications/{slug}/certificate`, `GET /v1/me/certificates`, and
+  `GET /v1/certificates/{code}`, which anyone holding the code calls to
+  check a certificate (revoked or not, signature valid or not).
+- `/v1/admin/certifications` (list, create, read, replace, delete, publish,
+  unpublish) and `PUT`/`DELETE /v1/admin/certificates/{code}/revocation`.
+- Two exercise types. `paires`: two columns to match (`pairs` in
+  `GET /v1/exercises/{id}`, `{"pairs": {…}}` as an attempt). `code`: a
+  program to write (`code.language`, `code.starter`), which the site runs
+  in the learner's browser and whose output the API grades (`{"code",
+  "output"}`). The catalogue and `GET /v1/exercises` filter on both
+  (`type=paires`, `type=code`); `content check` and `content translate`
+  know them.
+
 ## [0.14.0] - 2026-12-27
 
 ### Upgrading

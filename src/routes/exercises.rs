@@ -1,5 +1,8 @@
 //! `GET /v1/exercises` and `/v1/exercises/{id}` (`openapi.yaml`, tag
-//! `exercises`). Never the answer: the views do not even have it.
+//! `exercises`). Never the answer: the views do not even have it. A QCM
+//! comes with its `options`, pairs to match with their two columns
+//! (`pairs`), a program to write with its language and starting code
+//! (`code`).
 
 use axum::extract::{OriginalUri, Path, RawQuery, State};
 use axum::http::HeaderMap;
@@ -26,6 +29,10 @@ pub struct Exercise {
     pub question_md: String,
     pub options: Option<Vec<QcmOption>>,
     pub multiple: Option<bool>,
+    /// `paires` only: the two columns to match.
+    pub pairs: Option<Pairs>,
+    /// `code` only: the language and the code to start from.
+    pub code: Option<Code>,
     pub position: i32,
     pub chapter: ChapterRef,
     pub course: CourseRef,
@@ -36,6 +43,20 @@ pub struct Exercise {
 pub struct QcmOption {
     pub id: String,
     pub text: String,
+}
+
+/// The two columns of a `paires` exercise, each in the order to show it.
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct Pairs {
+    pub left: Vec<QcmOption>,
+    pub right: Vec<QcmOption>,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct Code {
+    /// `python`.
+    pub language: String,
+    pub starter: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -155,6 +176,22 @@ pub(crate) fn to_exercise(row: ExerciseRow) -> Exercise {
         } else {
             None
         },
+        pairs: row.pairs.filter(|_| row.kind == "paires").map(|p| Pairs {
+            left: p.0.get("left").map(options).unwrap_or_default(),
+            right: p.0.get("right").map(options).unwrap_or_default(),
+        }),
+        code: row.code.filter(|_| row.kind == "code").map(|c| {
+            let text = |key: &str| {
+                c.0.get(key)
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned()
+            };
+            Code {
+                language: text("language"),
+                starter: text("starter"),
+            }
+        }),
         kind: row.kind,
         position: row.position,
         chapter: ChapterRef {

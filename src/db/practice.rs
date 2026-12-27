@@ -19,6 +19,8 @@ pub struct AnswerKeyRow {
     pub kind: String,
     pub correct: Option<Json<Value>>,
     pub accepted: Option<Json<Value>>,
+    /// The outputs a `code` exercise accepts.
+    pub outputs: Option<Json<Value>>,
     /// The accepted answers of every translation.
     pub tr_accepted: Vec<Json<Value>>,
     pub solution_md: Option<String>,
@@ -36,6 +38,7 @@ pub async fn answer_key(
 ) -> Result<Option<AnswerKeyRow>, sqlx::Error> {
     sqlx::query_as(concat!(
         "SELECT a.id, a.course_id, a.course_slug, a.type::text AS type, a.correct, a.accepted,
+                a.outputs,
                 coalesce((SELECT array_agg(t.accepted ORDER BY t.lang)
                             FROM ",
         exercise_answer_translations!(),

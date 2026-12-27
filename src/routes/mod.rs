@@ -5,6 +5,7 @@ pub mod admin;
 pub mod auth;
 pub mod billing;
 pub mod casino;
+pub mod certifications;
 pub mod corrections;
 pub mod courses;
 pub mod cursor;
@@ -302,6 +303,14 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/exercises/catalog", get(practice::catalog))
         .route("/v1/exercises/random", get(practice::random))
         .route("/v1/exercises/facets", get(practice::facets))
+        .route("/v1/certifications", get(certifications::list))
+        .route("/v1/certifications/{slug}", get(certifications::show))
+        .route(
+            "/v1/certifications/{slug}/certificate",
+            post(certifications::take),
+        )
+        .route("/v1/me/certificates", get(certifications::mine))
+        .route("/v1/certificates/{code}", get(certifications::verify))
         .route("/v1/me/dashboard", get(dashboard::dashboard))
         .route("/v1/me/brains", get(dashboard::brains_history))
         .route("/v1/me/login-calendar", get(login_calendar::show))
@@ -456,6 +465,28 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/v1/admin/login-calendar",
             get(admin::login_calendar::show).put(admin::login_calendar::replace),
+        )
+        .route(
+            "/v1/admin/certifications",
+            get(admin::certifications::list).post(admin::certifications::create),
+        )
+        .route(
+            "/v1/admin/certifications/{slug}",
+            get(admin::certifications::show)
+                .put(admin::certifications::update)
+                .delete(admin::certifications::delete),
+        )
+        .route(
+            "/v1/admin/certifications/{slug}/publish",
+            post(admin::certifications::publish),
+        )
+        .route(
+            "/v1/admin/certifications/{slug}/unpublish",
+            post(admin::certifications::unpublish),
+        )
+        .route(
+            "/v1/admin/certificates/{code}/revocation",
+            put(admin::certifications::revoke).delete(admin::certifications::restore),
         )
         .route("/v1/admin/reports", get(admin::queues::reports))
         .route("/v1/admin/reports/{id}", patch(admin::queues::file_report))

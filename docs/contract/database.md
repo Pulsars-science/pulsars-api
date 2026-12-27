@@ -105,8 +105,11 @@ private column gets through.
 
 Never selected by these sources, whatever route uses them:
 
-- `exercises.solution_md`, `exercises.donnees` (its `correctes` and
-  `acceptees`), and the `solution_md` key of translations;
+- `exercises.solution_md`, `exercises.donnees` (its `correctes`,
+  `acceptees` and `sorties`: of the pairs of a `paires` exercise only the
+  two columns are read, of a `code` exercise only its language and
+  starting code, `certifications.md` §5), and the `solution_md` key of
+  translations;
 - `exam_parties.corrige_md` and its translation, `exams.fichier_corrige`;
 - storage paths, original file names, AI prompts and errors, view and
   download counters, author account ids.
