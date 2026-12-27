@@ -6,6 +6,26 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Upgrading
+
+- Run `pulsars-api migrate` before restarting the service: `contenu.courses`
+  gets `langue`, the language a course is written in (`fr` for every
+  existing course).
+
+### Added
+
+- A course may be written in another language than French
+  (`contenu.courses.langue`): `available_langs` lists that language and the
+  course's translations, `available_in` counts it, and `content check` asks
+  for no translation into it. `content translate` skips such courses.
+
+### Changed
+
+- A course, chapter, lesson or exercise asked in a language it does not
+  have is served in English when it has an English text, and only then in
+  the language the course is written in; `lang` says which. It used to fall
+  back to French directly.
+
 ## [0.13.0] - 2026-12-27
 
 ### Added

@@ -7,8 +7,8 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::cursor;
-use super::params::{DIFFICULTIES, EXERCISE_TYPES, Lang, Params};
-use super::public::{self, Data, Pagination, PublicResult, served, translated};
+use super::params::{DIFFICULTIES, EXERCISE_TYPES, Params};
+use super::public::{self, Data, Pagination, PublicResult, served_code, translated};
 use crate::db::exercises::{self, ExerciseFilters, ExerciseRow};
 use crate::links;
 use crate::state::AppState;
@@ -80,7 +80,7 @@ pub async fn list(
     };
     let rows = exercises::list(
         &state.db,
-        lang.translation(),
+        Some(lang.code()),
         &ExerciseFilters {
             course: course.as_deref(),
             subject: subject.as_deref(),
@@ -92,11 +92,7 @@ pub async fn list(
         pagination.fetch(),
     )
     .await?;
-    let page = pagination.page(
-        rows,
-        |row| vec![Value::from(row.id)],
-        |row| to_exercise(row, lang),
-    );
+    let page = pagination.page(rows, |row| vec![Value::from(row.id)], to_exercise);
     public::json(&headers, lang, &page)
 }
 
@@ -120,14 +116,14 @@ pub async fn show(
     // The spec lists no 400 here: an id that is not a positive integer names
     // no exercise.
     let numeric = parse_id(&id).ok_or_else(missing)?;
-    let row = exercises::find(&state.db, lang.translation(), numeric)
+    let row = exercises::find(&state.db, Some(lang.code()), numeric)
         .await?
         .ok_or_else(missing)?;
     public::json(
         &headers,
         lang,
         &Data {
-            data: to_exercise(row, lang),
+            data: to_exercise(row),
         },
     )
 }
@@ -139,14 +135,14 @@ pub(crate) fn parse_id(raw: &str) -> Option<i64> {
     if canonical { raw.parse().ok() } else { None }
 }
 
-pub(crate) fn to_exercise(row: ExerciseRow, lang: Lang) -> Exercise {
-    let (title, is_tr) = translated(row.title, row.tr_title);
-    let (chapter_title, chapter_tr) = translated(row.chapter_title, row.tr_chapter_title);
-    let (course_title, course_tr) = translated(row.course_title, row.tr_course_title);
+pub(crate) fn to_exercise(row: ExerciseRow) -> Exercise {
+    let title = translated(row.title, row.tr_title).0;
+    let chapter_title = translated(row.chapter_title, row.tr_chapter_title).0;
+    let course_title = translated(row.course_title, row.tr_course_title).0;
     let is_qcm = row.kind == "qcm";
     Exercise {
         id: row.id,
-        lang: served(lang, is_tr),
+        lang: served_code(&row.lang),
         title,
         question_md: translated(row.question_md, row.tr_question_md).0,
         options: if is_qcm {
@@ -164,13 +160,13 @@ pub(crate) fn to_exercise(row: ExerciseRow, lang: Lang) -> Exercise {
         chapter: ChapterRef {
             position: row.chapter_position,
             title: chapter_title,
-            lang: served(lang, chapter_tr),
+            lang: served_code(&row.chapter_lang),
         },
         web_url: links::exercise(&row.course_slug, row.id),
         course: CourseRef {
             slug: row.course_slug,
             title: course_title,
-            lang: served(lang, course_tr),
+            lang: served_code(&row.course_lang),
             difficulty: row.course_difficulty,
         },
     }

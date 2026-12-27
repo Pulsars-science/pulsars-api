@@ -23,6 +23,10 @@ pub struct AnswerKeyRow {
     pub tr_accepted: Vec<Json<Value>>,
     pub solution_md: Option<String>,
     pub tr_solution_md: Option<String>,
+    /// The language the exercise's course is written in.
+    pub source_lang: String,
+    /// The language of `tr_solution_md`.
+    pub tr_solution_lang: Option<String>,
 }
 
 pub async fn answer_key(
@@ -39,7 +43,17 @@ pub async fn answer_key(
                 a.solution_md,
                 (SELECT t.solution_md FROM ",
         exercise_answer_translations!(),
-        " t WHERE t.exercise_id = a.id AND t.lang = $2) AS tr_solution_md
+        " t WHERE t.exercise_id = a.id AND t.solution_md IS NOT NULL
+                    AND $2::text <> a.source_lang AND t.lang <> a.source_lang
+                    AND t.lang IN ($2::text, 'en')
+                  ORDER BY (t.lang = $2::text) DESC LIMIT 1) AS tr_solution_md,
+                a.source_lang::text AS source_lang,
+                (SELECT t.lang::text FROM ",
+        exercise_answer_translations!(),
+        " t WHERE t.exercise_id = a.id AND t.solution_md IS NOT NULL
+                    AND $2::text <> a.source_lang AND t.lang <> a.source_lang
+                    AND t.lang IN ($2::text, 'en')
+                  ORDER BY (t.lang = $2::text) DESC LIMIT 1) AS tr_solution_lang
            FROM ",
         exercise_answers!(),
         " a WHERE a.id = $1"
@@ -137,13 +151,11 @@ macro_rules! catalog_from {
             " e
            JOIN ",
             published_courses!(),
-            " c ON c.id = e.course_id
-           LEFT JOIN ",
-            exercise_translations!(),
-            " et ON et.exercise_id = e.id AND et.lang = $1
-           LEFT JOIN ",
-            course_translations!(),
-            " ct ON ct.course_id = c.id AND ct.lang = $1
+            " c ON c.id = e.course_id",
+            best_translation!(exercise_translations!(), "exercise_id", "e", "$1"),
+            " et ON true",
+            best_translation!(course_translations!(), "course_id", "c", "$1"),
+            " ct ON true
           WHERE ($3::text[] IS NULL OR ",
             search_key!("concat_ws(' ', e.title, e.question_md)"),
             " LIKE ALL($3::text[]))
@@ -172,6 +184,8 @@ pub struct CardRow {
     pub course_slug: String,
     pub course_title: String,
     pub tr_course_title: Option<String>,
+    pub lang: String,
+    pub course_lang: String,
     pub theme: String,
     pub difficulty: String,
     /// `None`: never tried; else whether one attempt was right.
@@ -191,7 +205,11 @@ pub async fn catalog(
     let search = filters.search.map(super::search::patterns);
     let rows: Vec<CardRow> = sqlx::query_as(concat!(
         "SELECT e.id, e.type::text AS type, e.title, et.title AS tr_title,
-                c.slug AS course_slug, c.title AS course_title, ct.title AS tr_course_title,
+                c.slug AS course_slug, c.title AS course_title, ct.title AS tr_course_title, ",
+        served_lang!("et", "e"),
+        " AS lang, ",
+        served_lang!("ct", "c"),
+        " AS course_lang,
                 c.theme, c.difficulty::text AS difficulty,
                 (SELECT bool_or(coalesce(a.correct, false)) FROM site.exercise_attempts a
                   WHERE a.user_id = $2 AND a.exercise_id = e.id) AS solved",

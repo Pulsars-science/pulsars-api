@@ -309,8 +309,8 @@ pub async fn check(pool: &PgPool, lang: &str) -> Result<Check, sqlx::Error> {
             .extend(strings(champs.get("acceptees")));
     }
 
-    let courses: Vec<(i64, String, String)> =
-        sqlx::query_as("SELECT id, slug, theme FROM contenu.courses ORDER BY id")
+    let courses: Vec<(i64, String, String, String)> =
+        sqlx::query_as("SELECT id, slug, theme, langue::text FROM contenu.courses ORDER BY id")
             .fetch_all(pool)
             .await?;
     let chapters: Vec<(i64, i64, i16)> =
@@ -331,8 +331,14 @@ pub async fn check(pool: &PgPool, lang: &str) -> Result<Check, sqlx::Error> {
     .fetch_all(pool)
     .await?;
 
-    for (course_id, slug, theme) in &courses {
+    for (course_id, slug, theme, written_in) in &courses {
         let name = format!("Course '{slug}'");
+        // A course written in `lang` needs no translation into it.
+        let translated = |kind: &str, id: i64| {
+            (written_in == lang)
+                .then_some(&Value::Null)
+                .or(translated(kind, id))
+        };
         if let Some((subject, _)) = theme.split_once(" – ")
             && !COURSE_SUBJECTS.contains(&subject)
         {
@@ -405,7 +411,9 @@ pub async fn check(pool: &PgPool, lang: &str) -> Result<Check, sqlx::Error> {
                             problem(format!("{label}: the corrector rejects the right answers."));
                         }
                     }
-                    if let Some(translation) = translation {
+                    if let Some(translation) = translation
+                        && written_in != lang
+                    {
                         let keys: HashSet<String> = translation
                             .get("options")
                             .and_then(Value::as_object)
@@ -878,10 +886,28 @@ pub async fn translate(
     let mut seen = 0usize;
     for (morph, label) in TRANSLATED_KINDS {
         let Some(kind) = kind(morph) else { continue };
-        let ids: Vec<i64> = sqlx::query_scalar(sql!("SELECT id FROM {} ORDER BY id", kind.table))
-            .fetch_all(pool)
-            .await
-            .map_err(|e| format!("database error: {e}"))?;
+        // DeepL is told the source is French: the courses written in another
+        // language are left to their own translations.
+        let french = match *morph {
+            "course" => "WHERE x.langue = 'fr'",
+            "chapter" => {
+                "WHERE EXISTS (SELECT 1 FROM contenu.courses c
+                                WHERE c.id = x.course_id AND c.langue = 'fr')"
+            }
+            "lesson" | "exercise" => {
+                "WHERE EXISTS (SELECT 1 FROM contenu.chapters ch
+                                 JOIN contenu.courses c ON c.id = ch.course_id
+                                WHERE ch.id = x.chapter_id AND c.langue = 'fr')"
+            }
+            _ => "",
+        };
+        let ids: Vec<i64> = sqlx::query_scalar(sql!(
+            "SELECT x.id FROM {} x {french} ORDER BY x.id",
+            kind.table
+        ))
+        .fetch_all(pool)
+        .await
+        .map_err(|e| format!("database error: {e}"))?;
         if ids.is_empty() {
             continue;
         }

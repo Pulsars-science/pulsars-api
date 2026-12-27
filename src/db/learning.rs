@@ -37,6 +37,7 @@ pub struct LessonRow {
     pub slug: String,
     pub title: String,
     pub tr_title: Option<String>,
+    pub lang: String,
 }
 
 /// The lessons of course `course_id`, in reading order (chapters, then
@@ -47,12 +48,14 @@ pub async fn lessons(
     tr: Option<&str>,
 ) -> Result<Vec<LessonRow>, sqlx::Error> {
     sqlx::query_as(concat!(
-        "SELECT l.id, l.slug, l.title, lt.title AS tr_title
+        "SELECT l.id, l.slug, l.title, lt.title AS tr_title, ",
+        served_lang!("lt", "l"),
+        " AS lang
            FROM ",
         published_lessons!(),
-        " l LEFT JOIN ",
-        lesson_translations!(),
-        " lt ON lt.lesson_id = l.id AND lt.lang = $2
+        " l",
+        best_translation!(lesson_translations!(), "lesson_id", "l", "$2"),
+        " lt ON true
           WHERE l.course_id = $1
           ORDER BY l.chapter_position, l.position, l.id"
     ))
