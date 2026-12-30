@@ -1,4 +1,5 @@
-//! The flash-duel game server (`docs/game-protocol.md`).
+//! The game server: flash duels (`docs/game-protocol.md`) and online chess
+//! (`docs/chess-protocol.md`).
 //!
 //! ```text
 //! WebSocket ──▶ session ──commands──▶ hub ──▶ match runner (one task per match)
@@ -14,6 +15,8 @@
 //! - [`runner`]: one task per match around the pure [`engine::Match`],
 //!   which persists the result, the ratings, the players' `site.game_results`
 //!   rows and their brains in one transaction at the end.
+//! - [`chess`]: the chess games: rules, state machine, runner and rows. The
+//!   sessions, the hub, the ratings are the duels'.
 //! - [`season`]: the monthly season close (`docs/contract/brains.md` §3):
 //!   standings, rating decay and brain rewards.
 //! - [`stats`]: the admin statistics (`GET /v1/game/admin/stats`), from the
@@ -93,6 +96,7 @@ pub struct GameSettings {
     /// The first frame must be `auth` within this delay.
     pub auth_timeout: Duration,
     pub engine: EngineSettings,
+    pub chess: chess::ChessSettings,
     /// Questions drawn per match (the flash "défi" cap).
     pub question_count: usize,
     /// Frames a client may send per second.
@@ -119,6 +123,7 @@ impl Default for GameSettings {
             countdown: Duration::from_secs(3),
             auth_timeout: Duration::from_secs(5),
             engine: EngineSettings::default(),
+            chess: chess::ChessSettings::default(),
             question_count: 240,
             max_frames_per_second: 20,
             ping_interval: Duration::from_secs(30),
