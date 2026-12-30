@@ -269,7 +269,7 @@ deleted during the match is skipped.
 
 | Endpoint | Auth | Body |
 |---|---|---|
-| `GET /v1/game/leaderboard?subject=maths&limit=50` | public | `{"subject", "data": [{rank, user_id, pseudo, avatar_url, rating, provisional, games, wins, losses, draws}]}` — players with at least one ranked match, best rating first. Pseudo and avatar from `site.members`; deleted accounts are skipped. |
+| `GET /v1/game/leaderboard?subject=maths&limit=50` | public | `subject` is a subject key or `chess` (`chess-protocol.md`). `{"subject", "data": [{rank, user_id, pseudo, avatar_url, rating, provisional, games, wins, losses, draws}]}` — players with at least one ranked match, best rating first. Pseudo and avatar from `site.members`; deleted accounts are skipped. |
 | `GET /v1/game/me` | Bearer | `{"brains": <balance>, "ratings": [{subject, rating, provisional, games, wins, losses, draws, rank}], "recent": [{match_id, mode, ranked, subject, rules, ended_at, outcome, score, rating_before, rating_after, opponents: [name]}]}` (last 20 matches) |
 | `GET /v1/game/admin/stats?days=30` | Bearer, `roles` with `admin` or `super-admin` | Live counters and the activity of the last `days` UTC days (below). |
 
@@ -291,9 +291,9 @@ hours are zeros.
 {
   "generated_at": "2026-10-17T13:40:00Z",
   "live": {"sessions": 12, "guests": 4, "queued": 2, "rooms_open": 1,
-           "matches": {"duel": 3, "room": 1, "ghost": 2}, "players_in_matches": 9},
+           "matches": {"duel": 3, "room": 1, "ghost": 2, "chess": 0}, "players_in_matches": 9},
   "today": {"matches_started": 41, "by_hour": [0, 0, …24 integers], "accounts": 17, "guests": 6},
-  "daily": [{"date": "2026-09-18", "duel": 0, "room": 0, "ghost": 0, "ranked": 0,
+  "daily": [{"date": "2026-09-18", "duel": 0, "room": 0, "ghost": 0, "chess": 0, "ranked": 0,
              "void": 0, "forfeit": 0, "accounts": 0, "guests": 0}, …],
   "subjects": [{"subject": "maths", "matches": 120}, …],
   "rules": [{"rules": {"duration": 60, "target": null, "penalty": false}, "matches": 80}, …],
@@ -306,7 +306,7 @@ hours are zeros.
 | Field | Meaning |
 |---|---|
 | `live` | From the hub's memory, now. `sessions`: open authenticated WebSockets, `guests` of them; `queued`: players waiting in matchmaking (every key); `rooms_open`: private rooms in their lobby (not started, or between matches); `matches`: matches running, by mode; `players_in_matches`: live players still seated (ghosts and forfeiters excluded). |
-| `today` | The current UTC day: `matches_started` (= the sum of `by_hour`, = `duel + room + ghost` of the last `daily` entry), `accounts`: distinct accounts with a seat in a match started today, `guests`: guest seats. |
+| `today` | The current UTC day: `matches_started` (= the sum of `by_hour`, = `duel + room + ghost + chess` of the last `daily` entry), `accounts`: distinct accounts with a seat in a match started today, `guests`: guest seats. |
 | `daily` | `days` entries, oldest first, the last one today. Matches by `started_at` day: per mode, `ranked` (as stored: a match made unranked by the anti-cheat or void is not counted), `void` and `forfeit` (end reasons), `accounts` (distinct) and `guests` (seats). |
 | `subjects` | Matches of the period per subject key, all five listed, most played first (ties in the order `maths`, `physics`, `chemistry`, `computer-science`, `all`). |
 | `rules` | Matches of the period per rules, most played first (ties by their JSON text). |
@@ -325,6 +325,10 @@ queries, which run in one repeatable-read, read-only transaction: a match
 that ends in between is counted once (distinct account ids; the database
 seats of live matches are left out of the guest count). Indexes:
 `matches_started` on `game.matches (started_at)`.
+
+Chess games (`chess-protocol.md`) are counted in `live`, `today`, `daily`
+(their own `chess`) and `ratings.players`; `subjects`, `rules`, `quality`,
+`ratings.by_subject` and `seasons` are about the duels only.
 
 ## 10. Implementation notes
 

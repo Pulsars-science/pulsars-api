@@ -19,11 +19,12 @@ site. It provides:
   `/v1/moderation/*`, `/v1/admin/*`…): progress, exercises, the dashboard,
   the forum and its moderation, the social part, private messages
   (encrypted at rest), reports, suggestions and the administration;
-- **the game server** of the flash duels (`/v1/game`, `pulsars-game`):
-  matchmaking, private rooms, ghost runs and real-time matches over the
-  WebSocket `/v1/game/ws`, Glicko-2 ratings per subject, leaderboards,
-  brains and monthly seasons. Protocol:
-  [`docs/game-protocol.md`](docs/game-protocol.md); rules:
+- **the game server** of the flash duels and of online chess (`/v1/game`,
+  `pulsars-game`): matchmaking, private rooms, ghost runs and real-time
+  matches over the WebSocket `/v1/game/ws`, Glicko-2 ratings per subject,
+  leaderboards, brains and monthly seasons. Protocol:
+  [`docs/game-protocol.md`](docs/game-protocol.md) and
+  [`docs/chess-protocol.md`](docs/chess-protocol.md); rules:
   [`docs/contract/game-design.md`](docs/contract/game-design.md).
 
 ## Architecture in brief
