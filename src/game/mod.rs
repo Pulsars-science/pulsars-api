@@ -22,6 +22,7 @@
 //! Everything lives in this process: one API instance serves the game
 //! (`game-protocol.md` §6).
 
+pub mod chess;
 pub mod engine;
 pub mod glicko;
 pub mod hub;
