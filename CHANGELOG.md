@@ -6,6 +6,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.19.1] - 2026-12-31
+
+### Changed
+
+- `POST /v1/admin/brains/grants`: an admin gives up to 10 000 000 brains in
+  one grant (100 000 before). A day of the login calendar still pays
+  100 000 at most.
+
 ## [0.19.0] - 2026-12-31
 
 ### Upgrading
@@ -809,7 +817,8 @@ archive's `sql/`), `pg_hba.conf` and `/etc/pulsars-api/migrate.env`, then
 - `GET /healthz` answers 503 (`down`) until Laravel's JWKS has been loaded
   once.
 
-[Unreleased]: https://github.com/Pulsars-science/pulsars-api/compare/v0.19.0...HEAD
+[Unreleased]: https://github.com/Pulsars-science/pulsars-api/compare/v0.19.1...HEAD
+[0.19.1]: https://github.com/Pulsars-science/pulsars-api/compare/v0.19.0...v0.19.1
 [0.19.0]: https://github.com/Pulsars-science/pulsars-api/compare/v0.18.0...v0.19.0
 [0.18.0]: https://github.com/Pulsars-science/pulsars-api/compare/v0.17.0...v0.18.0
 [0.17.0]: https://github.com/Pulsars-science/pulsars-api/compare/v0.16.0...v0.17.0
