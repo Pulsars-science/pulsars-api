@@ -11,6 +11,12 @@
 //! dealer, the payouts, a short pause, and again. Everyone plays against the
 //! dealer; the rules and payouts are those of `blackjack`.
 //!
+//! A person may split two first cards of the same value, once: the seat
+//! then plays two hands, one after the other, each with the bet. Each gets
+//! a second card and is played as usual (hit, stand, double), except split
+//! aces, which get one card each and stop. A 21 on a split hand is not a
+//! natural: it pays 1 to 1.
+//!
 //! Each table has its driver task (`drive`), which moves the round along
 //! on a clock. Readers follow it by long polling on its `version`.
 //!
@@ -84,6 +90,37 @@ pub struct Play {
     pub done: bool,
     pub outcome: Option<Outcome>,
     pub payout: Option<i64>,
+    /// The second hand, once the seat has split.
+    pub split: Option<SplitHand>,
+}
+
+/// The second hand of a split: the same bet as the first.
+#[derive(Debug, Clone, Default)]
+pub struct SplitHand {
+    pub cards: Vec<Card>,
+    pub doubled: bool,
+    pub done: bool,
+    pub outcome: Option<Outcome>,
+    pub payout: Option<i64>,
+}
+
+impl Play {
+    /// The seat has nothing left to play: its hand, or both after a split.
+    pub fn finished(&self) -> bool {
+        self.done && self.split.as_ref().is_none_or(|s| s.done)
+    }
+
+    /// The hand being played: 0, or 1 for the second hand of a split.
+    pub fn active(&self) -> usize {
+        usize::from(self.done && self.split.is_some())
+    }
+
+    /// Everything staked on the seat: the bet, again for each double and
+    /// for the split.
+    pub fn staked(&self) -> i64 {
+        let hand = |doubled: bool| if doubled { self.bet * 2 } else { self.bet };
+        hand(self.doubled) + self.split.as_ref().map_or(0, |s| hand(s.doubled))
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -161,14 +198,15 @@ impl Salle {
     pub async fn recover(&self, db: &PgPool) -> Result<(), sqlx::Error> {
         self.recovered
             .get_or_try_init(|| async {
-                let rows: Vec<(Uuid, i64, i32, bool)> = sqlx::query_as(
-                    "SELECT id, user_id, bet, coalesce((state->>'doubled')::boolean, false)
+                // `staked` is written with each double and split; a hand
+                // without it has only its bet on the table.
+                let rows: Vec<(Uuid, i64, i64)> = sqlx::query_as(
+                    "SELECT id, user_id, coalesce((state->>'staked')::bigint, bet::bigint)
                        FROM game.casino_blackjack WHERE ended_at IS NULL",
                 )
                 .fetch_all(db)
                 .await?;
-                for (id, user_id, bet, doubled) in rows {
-                    let stake = i64::from(bet) * if doubled { 2 } else { 1 };
+                for (id, user_id, stake) in rows {
                     movement(db, user_id, stake, &format!("blackjack:{id}:rembourse"), json!({"game": "blackjack", "hand": id.to_string()})).await?;
                     sqlx::query(
                         "UPDATE game.casino_blackjack SET outcome = 'refund', payout = $2, ended_at = now() WHERE id = $1",
@@ -554,7 +592,7 @@ impl TableState {
         self.turn = (start..SEATS).find(|&i| {
             self.seats[i]
                 .as_ref()
-                .is_some_and(|s| s.play.as_ref().is_some_and(|p| p.bet > 0 && !p.done))
+                .is_some_and(|s| s.play.as_ref().is_some_and(|p| p.bet > 0 && !p.finished()))
         });
         match self.turn {
             Some(i) => {
@@ -578,48 +616,71 @@ impl TableState {
         }
     }
 
-    /// Plays `action` for the seat whose turn it is. The caller has already
-    /// debited a person's double. `false` if not open.
+    /// Plays `action` for the seat whose turn it is, on the hand it is
+    /// playing. The caller has already debited a person's double or split.
+    /// `false` if not open.
     pub fn act(&mut self, seat: usize, action: Action, now: Instant) -> bool {
-        if self.phase != Phase::Playing || self.turn != Some(seat) {
+        if !self.open_action(seat, action) {
             return false;
         }
-        let card = if action == Action::Stand {
-            None
-        } else {
-            Some(self.draw())
+        let draws = match action {
+            Action::Stand => 0,
+            Action::Hit | Action::Double => 1,
+            Action::Split => 2,
         };
+        let mut drawn = (0..draws)
+            .map(|_| self.draw())
+            .collect::<Vec<_>>()
+            .into_iter();
         let Some(play) = self.seats[seat].as_mut().and_then(|s| s.play.as_mut()) else {
             return false;
         };
-        match action {
-            Action::Stand => play.done = true,
-            Action::Hit => {
-                if let Some(c) = card {
-                    play.cards.push(c);
+        let before = play.active();
+        if action == Action::Split {
+            let (Some(moved), Some(first), Some(second)) =
+                (play.cards.pop(), drawn.next(), drawn.next())
+            else {
+                return false;
+            };
+            // Split aces get one card each, and that is all.
+            let aces = moved % 13 == 0;
+            play.cards.push(first);
+            play.done = aces || blackjack::total(&play.cards).0 == 21;
+            let cards = vec![moved, second];
+            play.split = Some(SplitHand {
+                done: aces || blackjack::total(&cards).0 == 21,
+                cards,
+                ..SplitHand::default()
+            });
+        } else {
+            let (cards, doubled, done) = match play.split.as_mut().filter(|_| before == 1) {
+                Some(s) => (&mut s.cards, &mut s.doubled, &mut s.done),
+                None => (&mut play.cards, &mut play.doubled, &mut play.done),
+            };
+            cards.extend(drawn);
+            match action {
+                Action::Hit => *done = blackjack::total(cards).0 >= 21,
+                Action::Double => {
+                    *doubled = true;
+                    *done = true;
                 }
-                if blackjack::total(&play.cards).0 >= 21 {
-                    play.done = true;
-                }
-            }
-            Action::Double => {
-                if play.cards.len() != 2 || play.doubled {
-                    return false;
-                }
-                if let Some(c) = card {
-                    play.cards.push(c);
-                }
-                play.doubled = true;
-                play.done = true;
+                Action::Stand | Action::Split => *done = true,
             }
         }
-        if play.done {
+        let (finished, moved_on) = (
+            play.finished(),
+            action == Action::Split || play.active() != before,
+        );
+        if finished {
             self.next_turn(now, Some(seat));
+        } else if moved_on {
+            // A new hand to play: its own time.
+            self.until = now + TURN;
         }
         true
     }
 
-    /// Whether `action` is open to `seat` now.
+    /// Whether `action` is open to `seat` now, on the hand it is playing.
     pub fn open_action(&self, seat: usize, action: Action) -> bool {
         if self.phase != Phase::Playing || self.turn != Some(seat) {
             return false;
@@ -627,18 +688,34 @@ impl TableState {
         let Some(play) = self.seats[seat].as_ref().and_then(|s| s.play.as_ref()) else {
             return false;
         };
-        action != Action::Double || (play.cards.len() == 2 && !play.doubled)
+        let (cards, doubled) = match play.split.as_ref().filter(|_| play.active() == 1) {
+            Some(s) => (&s.cards, s.doubled),
+            None => (&play.cards, play.doubled),
+        };
+        match action {
+            Action::Hit | Action::Stand => true,
+            Action::Double => cards.len() == 2 && !doubled,
+            // Once, on the two cards dealt.
+            Action::Split => {
+                play.split.is_none()
+                    && matches!(play.cards[..], [a, b] if blackjack::same_value(a, b))
+            }
+        }
     }
 
     /// The dealer draws, every hand is settled. Returns the people's results
-    /// to write: (user, row, stake, payout, outcome, cards, doubled).
+    /// to write.
     fn settle(&mut self) -> Vec<Settled> {
+        let standing = |cards: &[Card]| blackjack::total(cards).0 <= 21;
         let anyone_standing = self
             .seats
             .iter()
             .flatten()
             .filter_map(|s| s.play.as_ref())
-            .any(|p| p.bet > 0 && blackjack::total(&p.cards).0 <= 21);
+            .any(|p| {
+                p.bet > 0
+                    && (standing(&p.cards) || p.split.as_ref().is_some_and(|s| standing(&s.cards)))
+            });
         if anyone_standing && !blackjack::is_blackjack(&self.dealer) {
             while blackjack::total(&self.dealer).0 < 17 {
                 let card = self.draw();
@@ -647,16 +724,12 @@ impl TableState {
         }
         let dealer = blackjack::total(&self.dealer).0;
         let dealer_bj = blackjack::is_blackjack(&self.dealer);
-        let mut out = Vec::new();
-        for seat in self.seats.iter_mut().flatten() {
-            let Some(play) = seat.play.as_mut() else {
-                continue;
-            };
-            if play.bet == 0 {
-                continue;
-            }
-            let player = blackjack::total(&play.cards).0;
-            let natural = blackjack::is_blackjack(&play.cards) && !play.doubled;
+        // One hand against the dealer: how it ends, and what it gives back.
+        // `natural`: two cards making 21 count as a blackjack (not after a
+        // split).
+        let judge = |cards: &[Card], stake: i64, natural: bool| {
+            let player = blackjack::total(cards).0;
+            let natural = natural && blackjack::is_blackjack(cards);
             let outcome = if player > 21 {
                 Outcome::Bust
             } else if natural && dealer_bj {
@@ -672,23 +745,61 @@ impl TableState {
             } else {
                 Outcome::Lose
             };
-            let stake = if play.doubled { play.bet * 2 } else { play.bet };
             let payout = match outcome {
                 Outcome::Blackjack => stake + stake * 3 / 2,
                 Outcome::Win => stake * 2,
                 Outcome::Push => stake,
                 Outcome::Lose | Outcome::Bust => 0,
             };
+            (outcome, payout)
+        };
+        let mut out = Vec::new();
+        for seat in self.seats.iter_mut().flatten() {
+            let Some(play) = seat.play.as_mut() else {
+                continue;
+            };
+            if play.bet == 0 {
+                continue;
+            }
+            let stake = |doubled: bool| if doubled { play.bet * 2 } else { play.bet };
+            let (outcome, payout) = judge(
+                &play.cards,
+                stake(play.doubled),
+                !play.doubled && play.split.is_none(),
+            );
+            let second = play
+                .split
+                .as_ref()
+                .map(|s| judge(&s.cards, stake(s.doubled), false));
             play.outcome = Some(outcome);
             play.payout = Some(payout);
             play.done = true;
+            if let (Some(s), Some((outcome, payout))) = (play.split.as_mut(), second) {
+                s.outcome = Some(outcome);
+                s.payout = Some(payout);
+                s.done = true;
+            }
             if let (Sitter::Person { user_id, .. }, Some(row)) = (&seat.sitter, play.row) {
+                let total = payout + second.map_or(0, |(_, p)| p);
+                // The row has one outcome: after a split, what the two
+                // hands come to together.
+                let overall = match (second, total.cmp(&play.staked())) {
+                    (None, _) => outcome,
+                    (Some(_), std::cmp::Ordering::Greater) => Outcome::Win,
+                    (Some(_), std::cmp::Ordering::Equal) => Outcome::Push,
+                    (Some(_), std::cmp::Ordering::Less) => Outcome::Lose,
+                };
+                let mut state = json!({"player": play.cards, "dealer": self.dealer, "doubled": play.doubled, "staked": play.staked()});
+                if let (Some(s), Some((outcome, payout))) = (play.split.as_ref(), second) {
+                    state["split"] = json!({"player": s.cards, "doubled": s.doubled, "outcome": outcome_code(outcome), "payout": payout});
+                    state["outcome"] = json!(outcome_code(outcome_first(play)));
+                }
                 out.push(Settled {
                     user_id: *user_id,
                     row,
-                    payout,
-                    outcome,
-                    state: json!({"player": play.cards, "dealer": self.dealer, "doubled": play.doubled}),
+                    payout: total,
+                    outcome: overall,
+                    state,
                 });
             }
         }
@@ -696,6 +807,11 @@ impl TableState {
         self.turn = None;
         out
     }
+}
+
+/// The first hand's own outcome, once settled.
+fn outcome_first(play: &Play) -> Outcome {
+    play.outcome.unwrap_or(Outcome::Lose)
 }
 
 pub struct Settled {
@@ -923,6 +1039,133 @@ mod tests {
             t.seat_person(u, "x", None);
         }
         assert_eq!(t.people(), 5);
+    }
+
+    /// A table in play: one person with `cards` and a bet of 10, the dealer
+    /// with `dealer`, and a shoe that deals `next` in this order.
+    fn playing(cards: &[Card], dealer: &[Card], next: &[Card]) -> TableState {
+        let mut t = table();
+        t.seat_person(1, "ada", None);
+        if let Some(s) = t.seats[0].as_mut() {
+            s.play = Some(Play {
+                bet: 10,
+                row: Some(Uuid::nil()),
+                cards: cards.to_vec(),
+                ..Play::default()
+            });
+        }
+        t.dealer = dealer.to_vec();
+        // Under 20 cards the shoe is shuffled again: pad it.
+        t.shoe = std::iter::repeat_n(c(2), 40)
+            .chain(next.iter().rev().copied())
+            .collect();
+        t.phase = Phase::Playing;
+        t.turn = Some(0);
+        t
+    }
+
+    fn play_of(t: &TableState) -> Play {
+        t.seats[0]
+            .as_ref()
+            .and_then(|s| s.play.clone())
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn a_pair_splits_into_two_hands_played_in_turn() {
+        let now = Instant::now();
+        // 8, 8 against a 10, 7: the hands get a 3 and a 10.
+        let mut t = playing(
+            &[c(8), c(8) + 13],
+            &[c(10), c(7)],
+            &[c(3), c(10), c(9), c(5)],
+        );
+        assert!(t.open_action(0, Action::Split));
+        assert!(t.act(0, Action::Split, now));
+        let p = play_of(&t);
+        assert_eq!(p.cards, vec![c(8), c(3)]);
+        assert_eq!(
+            p.split.as_ref().map(|s| s.cards.clone()),
+            Some(vec![c(8) + 13, c(10)])
+        );
+        assert_eq!((p.active(), p.staked()), (0, 20));
+        // Once only; the first hand is still to play.
+        assert!(!t.open_action(0, Action::Split));
+        assert_eq!(t.turn, Some(0));
+
+        // The first hand doubles on 11 and gets a 9: 20. The second stands on 18.
+        assert!(t.act(0, Action::Double, now));
+        assert_eq!((play_of(&t).active(), t.turn), (1, Some(0)));
+        assert!(t.open_action(0, Action::Double));
+        assert!(t.act(0, Action::Stand, now));
+        assert_eq!(t.turn, None);
+
+        let settled = t.settle();
+        let p = play_of(&t);
+        assert_eq!((p.outcome, p.payout), (Some(Outcome::Win), Some(40)));
+        let s = p.split.clone().unwrap_or_default();
+        assert_eq!((s.outcome, s.payout), (Some(Outcome::Win), Some(20)));
+        // 30 staked (10, doubled, and 10), 60 back.
+        assert_eq!(p.staked(), 30);
+        assert_eq!(settled.len(), 1);
+        assert_eq!((settled[0].payout, settled[0].outcome), (60, Outcome::Win));
+        assert_eq!(settled[0].state["staked"], 30);
+        assert_eq!(settled[0].state["split"]["outcome"], "win");
+    }
+
+    #[test]
+    fn split_aces_get_one_card_each_and_a_21_is_not_a_natural() {
+        let now = Instant::now();
+        let mut t = playing(&[c(1), c(1) + 13], &[c(10), c(9)], &[c(13), c(5)]);
+        assert!(t.act(0, Action::Split, now));
+        // Both hands are over: the turn goes to the dealer.
+        assert_eq!(t.turn, None);
+        t.settle();
+        let p = play_of(&t);
+        // A, K after a split pays 1 to 1; A, 5 loses to 19.
+        assert_eq!((p.outcome, p.payout), (Some(Outcome::Win), Some(20)));
+        let s = p.split.unwrap_or_default();
+        assert_eq!((s.outcome, s.payout), (Some(Outcome::Lose), Some(0)));
+    }
+
+    #[test]
+    fn only_two_cards_of_the_same_value_split() {
+        let now = Instant::now();
+        // A ten and a king do.
+        assert!(playing(&[c(10), c(13)], &[c(5), c(6)], &[]).open_action(0, Action::Split));
+        // 9 and 10 do not; neither do three cards.
+        let mut t = playing(&[c(9), c(10)], &[c(5), c(6)], &[]);
+        assert!(!t.open_action(0, Action::Split));
+        assert!(!t.act(0, Action::Split, now));
+        let mut t = playing(&[c(4), c(4)], &[c(5), c(6)], &[c(2)]);
+        assert!(t.act(0, Action::Hit, now));
+        assert!(!t.open_action(0, Action::Split));
+        // Bots never split a pair.
+        assert_ne!(basic_strategy(&[c(8), c(8)], c(10)), Action::Split);
+    }
+
+    #[test]
+    fn a_split_hand_that_busts_passes_to_the_second_with_its_own_time() {
+        let now = Instant::now();
+        let mut t = playing(
+            &[c(9), c(9) + 13],
+            &[c(10), c(7)],
+            &[c(6), c(2), c(10), c(10)],
+        );
+        assert!(t.act(0, Action::Split, now));
+        t.until = now;
+        // 9, 6 draws a 10: bust, on to the second hand (9, 2).
+        assert!(t.act(0, Action::Hit, now));
+        assert_eq!((play_of(&t).active(), t.turn), (1, Some(0)));
+        assert_eq!(t.until, now + TURN);
+        // Out of time stands the second hand, and the seat is done.
+        assert!(t.act(0, Action::Stand, now));
+        assert_eq!(t.turn, None);
+        let settled = t.settle();
+        let p = play_of(&t);
+        assert_eq!(p.outcome, Some(Outcome::Bust));
+        // 11 loses to 17: nothing back, the row says lose.
+        assert_eq!((settled[0].payout, settled[0].outcome), (0, Outcome::Lose));
     }
 
     #[test]
