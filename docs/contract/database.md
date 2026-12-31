@@ -25,7 +25,7 @@ database pulsars
 |---|---|
 | `site` | `users`, `auth_sessions`, `email_tokens`, `comptes_sociaux`, `roles`, `role_user`, `enrollments`, `lesson_progress`, `exercise_attempts`, `cerveaux_mouvements`, `calendrier_connexion`, `game_results`, `forum_themes`, `questions`, `answers`, `forum_votes`, `forum_translations`, `abonnements`, `friendships`, `rooms`, `room_members`, `room_invites`, `room_messages`, `direct_conversations`, `direct_messages`, `signalements`, `suggestions`, `demandes_ressources`, `reglages`, `http_daily`, `http_errors`, `http_routes`, `content_views`, `page_views`, `security_events`, `consents` |
 | `contenu` | `courses`, `chapters`, `lessons`, `exercises`, `exams`, `exam_parties`, `ressources`, `actualites`, `contenu_translations`, `fichiers`, `telechargements`, `licences`, `matieres`, `sources_officielles` |
-| `game` | `matches`, `match_players`, `ratings`, `seasons`, `_sqlx_migrations` |
+| `game` | `matches`, `match_players`, `chess_games`, `ratings`, `seasons`, `_sqlx_migrations` |
 | `langues` | `languages`, `levels`, `words`, `events` |
 
 The whole structure is in `migrations/` (`20261101000000_schema.sql` and the

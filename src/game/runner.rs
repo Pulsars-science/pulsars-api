@@ -7,7 +7,9 @@ use std::time::Duration;
 
 use sqlx::PgPool;
 use tokio::sync::mpsc;
+use uuid::Uuid;
 
+use super::chess::game::Action;
 use super::engine::{Final, Match, MatchSetup, Out};
 use super::hub::{HubCmd, MatchEvent};
 use super::protocol::{AnswerFrame, MatchEnd, SeatResult, ServerMsg};
@@ -19,10 +21,25 @@ use crate::telemetry::names;
 /// What the hub sends a match.
 #[derive(Debug)]
 pub enum MatchCmd {
-    Answer { seat: usize, frame: AnswerFrame },
-    Leave { seat: usize },
-    Disconnected { seat: usize },
-    Reconnect { seat: usize, outbox: Outbox },
+    Answer {
+        seat: usize,
+        frame: AnswerFrame,
+    },
+    Leave {
+        seat: usize,
+    },
+    Disconnected {
+        seat: usize,
+    },
+    Reconnect {
+        seat: usize,
+        outbox: Outbox,
+    },
+    /// Chess games only ([`super::chess::runner`]).
+    Chess {
+        seat: usize,
+        action: Action,
+    },
 }
 
 pub struct Runner {
@@ -37,13 +54,20 @@ pub struct Runner {
 }
 
 /// Seats that left the match keep their outbox here, for `match.end` only.
-struct Delivery {
-    active: Vec<Option<Outbox>>,
+pub(super) struct Delivery {
+    pub(super) active: Vec<Option<Outbox>>,
     released: Vec<Option<Outbox>>,
 }
 
 impl Delivery {
-    fn send(&self, out: Vec<Out>) -> Vec<usize> {
+    pub(super) fn new(outboxes: Vec<Option<Outbox>>) -> Self {
+        Self {
+            released: vec![None; outboxes.len()],
+            active: outboxes,
+        }
+    }
+
+    pub(super) fn send(&self, out: Vec<Out>) -> Vec<usize> {
         let mut released = Vec::new();
         for item in out {
             match item {
@@ -90,10 +114,7 @@ impl Runner {
         let questions =
             flash::duel_questions(setup.key.subject.0, setup.seed, settings.question_count);
         let mut engine = Match::new(setup, questions, settings.engine);
-        let mut delivery = Delivery {
-            released: vec![None; outboxes.len()],
-            active: outboxes,
-        };
+        let mut delivery = Delivery::new(outboxes);
         metrics::counter!(names::GAME_MATCHES_STARTED_TOTAL, "mode" => engine.mode.key())
             .increment(1);
         metrics::gauge!(names::GAME_MATCHES_LIVE).increment(1.0);
@@ -104,15 +125,7 @@ impl Runner {
                 outbox.send(&engine.start_message(seat, false, now));
             }
         }
-        {
-            let db = db.clone();
-            let row = store::StartRow::of(&engine);
-            tokio::spawn(async move {
-                if let Err(error) = store::insert_start(&db, &row).await {
-                    tracing::warn!(match_id = %row.id, error = %error, "cannot record the match start");
-                }
-            });
-        }
+        record_start(&db, store::StartRow::of(&engine));
 
         while !engine.is_finished() {
             let deadline = engine.next_deadline().map(|ms| clock.instant_at(ms));
@@ -143,6 +156,8 @@ impl Runner {
                             }
                             engine.reconnect(seat, now)
                         }
+                        // The hub sends these to chess games only.
+                        Some(MatchCmd::Chess { .. }) => Vec::new(),
                         // The hub is gone: the process is stopping.
                         None => {
                             engine.abort(now);
@@ -165,7 +180,9 @@ impl Runner {
         let Some(result) = engine.result() else {
             return;
         };
-        let changes = persist(&db, &engine, &result).await;
+        let changes = persist(id, || store::finish(&db, &engine, &result))
+            .await
+            .unwrap_or_else(|| vec![None; engine.seats().len()]);
         let end = end_message(&engine, &result, &changes);
         let text: Arc<str> = end.to_text().into();
         for outbox in delivery
@@ -193,34 +210,48 @@ impl Runner {
     }
 }
 
-async fn sleep_until(deadline: Option<tokio::time::Instant>) {
+/// Writes the row of a match that starts, without waiting for it.
+pub(super) fn record_start(db: &PgPool, row: store::StartRow) {
+    let db = db.clone();
+    tokio::spawn(async move {
+        if let Err(error) = store::insert_start(&db, &row).await {
+            tracing::warn!(match_id = %row.id, error = %error, "cannot record the match start");
+        }
+    });
+}
+
+pub(super) async fn sleep_until(deadline: Option<tokio::time::Instant>) {
     match deadline {
         Some(at) => tokio::time::sleep_until(at).await,
         None => std::future::pending().await,
     }
 }
 
-/// Writes the end of the match, retrying a few times. On failure the match
-/// still ends for the players, without rating change.
-async fn persist(db: &PgPool, engine: &Match, result: &Final) -> Vec<Option<RatingChange>> {
+/// Writes the end of the match with `write`, retrying a few times. On
+/// failure (`None`) the match still ends for the players, without rating
+/// change.
+pub(super) async fn persist<T, W>(match_id: Uuid, write: impl Fn() -> W) -> Option<T>
+where
+    W: Future<Output = Result<T, sqlx::Error>>,
+{
     let mut delay = Duration::from_millis(500);
     for attempt in 1..=3 {
-        match store::finish(db, engine, result).await {
-            Ok(changes) => return changes,
+        match write().await {
+            Ok(written) => return Some(written),
             Err(error) if attempt < 3 => {
-                tracing::warn!(match_id = %engine.id, attempt, error = %error,
+                tracing::warn!(match_id = %match_id, attempt, error = %error,
                     "cannot record the match end, retrying");
                 tokio::time::sleep(delay).await;
                 delay *= 2;
             }
             Err(error) => {
                 metrics::counter!(names::GAME_PERSIST_ERRORS_TOTAL).increment(1);
-                tracing::error!(match_id = %engine.id, error = %error,
+                tracing::error!(match_id = %match_id, error = %error,
                     "cannot record the match end: result and ratings are lost");
             }
         }
     }
-    vec![None; engine.seats().len()]
+    None
 }
 
 pub fn end_message(engine: &Match, result: &Final, changes: &[Option<RatingChange>]) -> ServerMsg {

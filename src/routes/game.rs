@@ -16,7 +16,7 @@ use crate::auth::{self, Admin, AuthUser};
 use crate::db::members;
 use crate::error::ApiError;
 use crate::game::glicko::PROVISIONAL_RD;
-use crate::game::rules::{SUBJECT_KEYS, SubjectKey};
+use crate::game::rules::RATING_KEYS;
 use crate::game::{session, stats, store};
 use crate::links::encode;
 use crate::state::AppState;
@@ -60,7 +60,7 @@ pub async fn ws(
 
 #[derive(Debug, Serialize)]
 pub struct Leaderboard {
-    pub subject: SubjectKey,
+    pub subject: &'static str,
     pub data: Vec<Leader>,
 }
 
@@ -99,12 +99,10 @@ pub(crate) async fn leaderboard_body(
     query: Option<&str>,
 ) -> Result<Leaderboard, ApiError> {
     let mut params = Params::parse(query);
-    let subject = params.one_of("subject", SUBJECT_KEYS);
+    let subject = params.one_of("subject", RATING_KEYS);
     let limit = params.limit_or(LEADERBOARD_DEFAULT_LIMIT);
     params.finish()?;
-    let subject = subject
-        .and_then(SubjectKey::parse)
-        .unwrap_or(SubjectKey(None));
+    let subject = subject.unwrap_or("all");
 
     let rows = store::leaderboard(&state.db, subject, i64::from(limit)).await?;
     let storage = &state.config.public_storage_url;
