@@ -48,7 +48,7 @@ and the API's public endpoints do not see it.
 | Daily cap on matches | **20 / UTC day** | | `partie` + `victoire` of the day of `ended_at`, summed; the credit is cut to what is left (a cut credit is stored with the reduced amount, a zero credit is not stored). |
 | Monthly duel season | see §3 | `saison:<YYYY-MM>:<subject>` | At the season close. |
 | Lesson finished in the languages section (accounts only) | **5** | `langue:<attempt>` | `POST /v1/languages/me/lessons` with a game token; `attempt` is a UUID the front end draws once per lesson finished, so a retry pays once. No daily cap. Reason `langue`. |
-| Admin grant | **1 to 100000** | `ajustement:<uuid>` | `POST /v1/admin/brains/grants` (admin session), a new key per grant; details `{"by": <admin id>}`. Reason `ajustement`. Giving only. |
+| Admin grant | **1 to 10000000** | `ajustement:<uuid>` | `POST /v1/admin/brains/grants` (admin session), a new key per grant; details `{"by": <admin id>}`. Reason `ajustement`. Giving only. |
 | Day of the login calendar | **the day's amount** | `connexion:<UTC date>` | `POST /v1/me/login-calendar/claims` (any session), once per UTC day; details `{"day": <n>}`. Reason `connexion`. See below. |
 
 ### Login calendar

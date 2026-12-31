@@ -235,7 +235,13 @@ async fn grants_refuse_unknown_pseudos_and_bad_amounts() {
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
 
-    for amount in [json!(0), json!(-5), json!(100_001), json!(1.5), json!("10")] {
+    for amount in [
+        json!(0),
+        json!(-5),
+        json!(10_000_001),
+        json!(1.5),
+        json!("10"),
+    ] {
         let (status, body) = grant(
             &env,
             &admin,

@@ -21,7 +21,9 @@ pub const MATCH_DAILY_CAP: i32 = 20;
 /// A lesson finished in the languages section, by a member.
 pub const LANGUAGE_LESSON: i32 = 5;
 /// Most brains an admin gives in one grant.
-pub const GRANT_MAX: i32 = 100_000;
+pub const GRANT_MAX: i32 = 10_000_000;
+/// Most brains a day of the login calendar pays.
+pub const CALENDAR_DAY_MAX: i32 = 100_000;
 
 /// The reward of a rank in the monthly standings of a subject.
 pub fn season_reward(rank: i64) -> i32 {
