@@ -22,6 +22,7 @@ use crate::casino::blackjack::{self, Action, Outcome};
 use crate::casino::random_below;
 use crate::casino::roulette::{self, Bet};
 use crate::casino::salle::{Phase, Play, SALLE, SEATS, Sitter, TableState};
+use crate::casino::tapis::{self, TAPIS};
 use crate::db::{brains, members};
 use crate::error::{ApiError, ParameterError};
 use crate::extract::Json;
@@ -181,6 +182,191 @@ pub async fn roulette(
         won,
         balance: balance - staked + won,
     }))
+}
+
+// --- Roulette, the shared table ------------------------------------------------
+
+#[derive(Debug, Serialize)]
+struct TableBet {
+    #[serde(flatten)]
+    bet: Bet,
+    /// Once the number is out: what the bet gave back (stake included).
+    payout: Option<i64>,
+}
+
+#[derive(Debug, Serialize)]
+struct RoulettePlayer {
+    name: String,
+    avatar_url: Option<String>,
+    me: bool,
+    ready: bool,
+    bets: Vec<TableBet>,
+    staked: i64,
+    /// Once the number is out: what the bets gave back (stakes included).
+    won: Option<i64>,
+    /// The bets were not played: the balance no longer covered them.
+    void: bool,
+}
+
+#[derive(Debug, Serialize)]
+struct RouletteTable {
+    round: String,
+    version: u64,
+    phase: tapis::Phase,
+    /// `null` while no bet lies on the table.
+    remaining_ms: Option<u64>,
+    number: Option<u8>,
+    color: Option<&'static str>,
+    /// The last numbers, newest first.
+    history: Vec<u8>,
+    players: Vec<RoulettePlayer>,
+    balance: i64,
+}
+
+fn roulette_table_view(st: &tapis::TableState, user_id: i64, balance: i64) -> RouletteTable {
+    let now = Instant::now();
+    let players = st
+        .players
+        .iter()
+        // Those at the table, and the bets of those who just left.
+        .filter(|p| {
+            p.user_id == user_id
+                || !p.bets.is_empty()
+                || now.duration_since(p.seen) < tapis::WATCHING
+        })
+        .map(|p| RoulettePlayer {
+            name: p.name.clone(),
+            avatar_url: p.avatar_url.clone(),
+            me: p.user_id == user_id,
+            ready: p.ready,
+            bets: p
+                .bets
+                .iter()
+                .map(|bet| TableBet {
+                    bet: *bet,
+                    payout: st
+                        .number
+                        .filter(|_| !p.void)
+                        .map(|number| roulette::payout(bet, number)),
+                })
+                .collect(),
+            staked: p.staked(),
+            won: p.won,
+            void: p.void,
+        })
+        .collect();
+    RouletteTable {
+        round: st.round.to_string(),
+        version: st.version,
+        phase: st.phase,
+        remaining_ms: st.until.map(|until| {
+            u64::try_from(until.saturating_duration_since(now).as_millis()).unwrap_or(0)
+        }),
+        number: st.number,
+        color: st.number.map(roulette::color),
+        history: st.history.iter().copied().collect(),
+        players,
+        balance,
+    }
+}
+
+/// Sits the player at the shared table (their name and avatar, read once).
+async fn at_the_table(
+    state: &AppState,
+    claims: &auth::token::Claims,
+    user_id: i64,
+) -> Result<(), ApiError> {
+    TAPIS.start(&state.db);
+    if TAPIS.state.lock().await.present(user_id, Instant::now()) {
+        return Ok(());
+    }
+    let member = members::find_by_id_brief(&state.db, user_id).await?;
+    let name = member
+        .as_ref()
+        .map(|m| m.0.clone())
+        .or_else(|| claims.name.clone())
+        .unwrap_or_else(|| format!("#{user_id}"));
+    let avatar =
+        super::game::avatar_url(member.and_then(|m| m.1), &state.config.public_storage_url);
+    let mut st = TAPIS.state.lock().await;
+    st.sit(user_id, name, avatar, Instant::now());
+    st.changed(&TAPIS.version);
+    Ok(())
+}
+
+/// `GET /v1/casino/roulette/table?since=<version>`: the shared table. With
+/// `since`, waits (up to 8 s) until the table changes past that version.
+pub async fn roulette_table(
+    State(state): State<AppState>,
+    AuthUser(claims): AuthUser,
+    OriginalUri(uri): OriginalUri,
+    RawQuery(query): RawQuery,
+) -> Result<Response, ApiError> {
+    let user_id = player(&claims, uri.path())?;
+    at_the_table(&state, &claims, user_id).await?;
+    let since: Option<u64> = query
+        .as_deref()
+        .and_then(|q| q.split('&').find_map(|kv| kv.strip_prefix("since=")))
+        .and_then(|v| v.parse().ok());
+    if let Some(since) = since {
+        let mut rx = TAPIS.version.subscribe();
+        if *rx.borrow() <= since {
+            let _ = tokio::time::timeout(LONG_POLL, rx.wait_for(|v| *v > since)).await;
+        }
+    }
+    let balance = i64::from(members::brains(&state.db, user_id).await?);
+    let mut st = TAPIS.state.lock().await;
+    st.present(user_id, Instant::now());
+    Ok(ok(roulette_table_view(&st, user_id, balance)))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TableBetsBody {
+    pub bets: Vec<Bet>,
+    /// Ready for the wheel: it starts once every bettor at the table is.
+    #[serde(default)]
+    pub ready: bool,
+}
+
+/// `POST /v1/casino/roulette/table/bets`: the player's bets of this round,
+/// all of them (an empty list takes them back). Nothing is debited before
+/// the number is drawn.
+pub async fn roulette_table_bets(
+    State(state): State<AppState>,
+    AuthUser(claims): AuthUser,
+    OriginalUri(uri): OriginalUri,
+    Json(body): Json<TableBetsBody>,
+) -> Result<Response, ApiError> {
+    let user_id = player(&claims, uri.path())?;
+    if body.bets.len() > roulette::MAX_BETS {
+        return Err(field("bets", "too_many", "At most 40 bets per spin."));
+    }
+    let mut staked: i64 = 0;
+    for (i, bet) in body.bets.iter().enumerate() {
+        if let Err((code, detail)) = roulette::check(bet) {
+            return Err(field(&format!("bets/{i}"), code, detail));
+        }
+        staked = staked.saturating_add(bet.amount);
+    }
+    if staked > MAX_STAKE {
+        return Err(field("bets", "too_large", "The total stake is too large."));
+    }
+    at_the_table(&state, &claims, user_id).await?;
+    let balance = i64::from(members::brains(&state.db, user_id).await?);
+    if staked > balance {
+        return Err(insufficient(balance, staked));
+    }
+    let mut st = TAPIS.state.lock().await;
+    if !st.place(user_id, body.bets, body.ready, Instant::now()) {
+        return Err(field(
+            "bets",
+            "not_open",
+            "The bets are closed for this round.",
+        ));
+    }
+    st.changed(&TAPIS.version);
+    Ok(ok(roulette_table_view(&st, user_id, balance)))
 }
 
 // --- Blackjack, several players ----------------------------------------------

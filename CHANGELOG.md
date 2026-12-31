@@ -8,6 +8,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- The shared roulette table (`docs/contract/casino.md`): `GET
+  /v1/casino/roulette/table` (long polling) and `POST
+  /v1/casino/roulette/table/bets`. Every player sees the bets of the
+  others and one number is drawn for all; stakes and winnings are written
+  when it is drawn. `POST /v1/casino/roulette` is unchanged.
 - `POST /v1/members/{pseudo}/brain-gifts`: a member gives 1 to 100000 of
   their brains to another, friend or not, by pseudo (reason `don`, key
   `don:<attempt>`, `docs/contract/brains.md` §2). 409 `insufficient_brains`

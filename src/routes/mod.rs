@@ -165,6 +165,14 @@ pub fn router(state: AppState) -> Router {
             post(casino::roulette).options(preflight),
         )
         .route(
+            "/v1/casino/roulette/table",
+            get(casino::roulette_table).options(preflight),
+        )
+        .route(
+            "/v1/casino/roulette/table/bets",
+            post(casino::roulette_table_bets).options(preflight),
+        )
+        .route(
             "/v1/casino/blackjack",
             get(casino::blackjack_lobby).options(preflight),
         )
