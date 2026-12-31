@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use super::ok;
 use crate::auth::member::AdminMember;
-use crate::db::brains::GRANT_MAX;
+use crate::db::brains::CALENDAR_DAY_MAX;
 use crate::db::login_calendar::{self, DAYS_MAX, Day, NAME_MAX};
 use crate::error::{ApiError, ParameterError};
 use crate::extract::Json;
@@ -47,13 +47,13 @@ fn check(body: CalendarBody) -> Result<Vec<(i32, Option<String>)>, ApiError> {
     for (index, day) in days.into_iter().enumerate() {
         let amount = day
             .amount
-            .filter(|a| (1..=i64::from(GRANT_MAX)).contains(a))
+            .filter(|a| (1..=i64::from(CALENDAR_DAY_MAX)).contains(a))
             .and_then(|a| i32::try_from(a).ok());
         if amount.is_none() {
             errors.push(ParameterError::field(
                 &format!("days[{index}].amount"),
                 "out_of_range",
-                format!("must be an integer between 1 and {GRANT_MAX}"),
+                format!("must be an integer between 1 and {CALENDAR_DAY_MAX}"),
             ));
         }
         let name = day

@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Pulsars API
-  version: 0.19.0
+  version: 0.19.1
   summary: The back end of pulsars.science and its game server.
   description: |
     The API of https://pulsars.science. It owns the database and serves
@@ -4378,7 +4378,7 @@ paths:
         `ajustement`, key `ajustement:<uuid>`, details `{"by": <admin id>}`.
         The pseudo is matched exactly, else ignoring case when a single
         account matches; `404` otherwise. Giving only: `amount` from 1 to
-        100000, else `400` `invalid-body`.
+        10000000, else `400` `invalid-body`.
       parameters:
         - $ref: '#/components/parameters/SessionToken'
       requestBody:
@@ -4390,7 +4390,7 @@ paths:
               required: [pseudo, amount]
               properties:
                 pseudo: { type: string, example: jikuji }
-                amount: { type: integer, minimum: 1, maximum: 100000, example: 50 }
+                amount: { type: integer, minimum: 1, maximum: 10000000, example: 50 }
       responses:
         '200':
           description: The account's pseudo as stored, the amount given and its new balance
@@ -4409,7 +4409,7 @@ paths:
                       brains: { type: integer }
               example: { data: { pseudo: jikuji, amount: 50, brains: 92 } }
         '400':
-          description: '`invalid-body` problem: a missing pseudo, or an amount that is not an integer from 1 to 100000 (code `out_of_range`).'
+          description: '`invalid-body` problem: a missing pseudo, or an amount that is not an integer from 1 to 10000000 (code `out_of_range`).'
           content:
             application/problem+json:
               schema: { $ref: '#/components/schemas/Problem' }
