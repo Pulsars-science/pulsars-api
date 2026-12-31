@@ -6,6 +6,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Blackjack: `split` (`POST /v1/casino/blackjack/tables/{id}/action`). Two
+  first cards of the same value become two hands, each with the bet; a seat
+  now carries `split` (the second hand) and `hand` (the one being played).
+  Ledger keys `blackjack:<hand>:split` and `:double2`
+  (`docs/contract/casino.md`).
+
 ## [0.16.0] - 2026-12-27
 
 ### Added
