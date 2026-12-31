@@ -15,7 +15,8 @@ a match ended (`game::store::finish`, with the `site.game_results` rows),
 a season closed (`game::season::close_month`), a lesson finished in the
 languages section (`POST /v1/languages/me/lessons`), an admin's grant
 (`POST /v1/admin/brains/grants`), a day of the login calendar
-(`POST /v1/me/login-calendar/claims`).
+(`POST /v1/me/login-calendar/claims`), a gift from another member
+(`POST /v1/members/{pseudo}/brain-gifts`).
 
 ### Table `site.cerveaux_mouvements`
 
@@ -23,10 +24,10 @@ languages section (`POST /v1/languages/me/lessons`), an admin's grant
 |---|---|---|
 | `id` | bigint PK | |
 | `user_id` | FK `users.id`, cascade on delete | |
-| `montant` | int | positive = earned, negative = spent (shop, later) |
-| `raison` | string(32) | `lecon`, `partie`, `victoire`, `saison`, `casino`, `langue`, `ajustement`, `connexion`, later `achat` |
+| `montant` | int | positive = earned, negative = spent (casino stakes, gifts, later the shop) |
+| `raison` | string(32) | `lecon`, `partie`, `victoire`, `saison`, `casino`, `langue`, `ajustement`, `connexion`, `don`, later `achat` |
 | `cle` | string(120) | idempotency key, **unique per user** `(user_id, cle)` |
-| `details` | json nullable | e.g. `{"lesson_id": 42}`, `{"match_id": "…"}`, `{"season": "2026-10", "subject": "maths", "rank": 3}`, `{"language": "zh", "level": "hsk-1"}`, `{"by": 7}`, `{"day": 3}` |
+| `details` | json nullable | e.g. `{"lesson_id": 42}`, `{"match_id": "…"}`, `{"season": "2026-10", "subject": "maths", "rank": 3}`, `{"language": "zh", "level": "hsk-1"}`, `{"by": 7}`, `{"day": 3}`, `{"to": 9, "pseudo": "ada"}` |
 | `created_at` | timestamp | |
 
 The balance is never negative: a spend checks it in the same transaction
@@ -50,6 +51,7 @@ and the API's public endpoints do not see it.
 | Lesson finished in the languages section (accounts only) | **5** | `langue:<attempt>` | `POST /v1/languages/me/lessons` with a game token; `attempt` is a UUID the front end draws once per lesson finished, so a retry pays once. No daily cap. Reason `langue`. |
 | Admin grant | **1 to 100000** | `ajustement:<uuid>` | `POST /v1/admin/brains/grants` (admin session), a new key per grant; details `{"by": <admin id>}`. Reason `ajustement`. Giving only. |
 | Day of the login calendar | **the day's amount** | `connexion:<UTC date>` | `POST /v1/me/login-calendar/claims` (any session), once per UTC day; details `{"day": <n>}`. Reason `connexion`. See below. |
+| Gift from a member | **1 to 100000**, out of the giver's balance | `don:<attempt>` | `POST /v1/members/{pseudo}/brain-gifts` (verified session), to any member, friend or not. Two movements of reason `don` under the same key: `-amount` for the giver (details `{"to": <id>, "pseudo"}`), `+amount` for the receiver (details `{"from": <id>, "pseudo"}`). `attempt` is a UUID of the front end, so a retry moves the brains once. 409 `insufficient_brains` over the balance; both rows are locked, lowest id first. Brains are moved, never created. |
 
 ### Login calendar
 
