@@ -110,10 +110,10 @@ mod tests {
     }
 
     #[test]
-    fn amounts_are_between_1_and_100000() {
+    fn amounts_are_between_1_and_10_million() {
         assert!(check(body(Some("ada"), Some(1))).is_ok());
-        assert!(check(body(Some("ada"), Some(100_000))).is_ok());
-        for bad in [Some(0), Some(-5), Some(100_001), Some(i64::MAX), None] {
+        assert!(check(body(Some("ada"), Some(10_000_000))).is_ok());
+        for bad in [Some(0), Some(-5), Some(10_000_001), Some(i64::MAX), None] {
             assert!(check(body(Some("ada"), bad)).is_err(), "{bad:?}");
         }
     }
