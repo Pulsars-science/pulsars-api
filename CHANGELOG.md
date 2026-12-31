@@ -6,6 +6,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- The shared roulette table (`docs/contract/casino.md`): `GET
+  /v1/casino/roulette/table` (long polling) and `POST
+  /v1/casino/roulette/table/bets`. Every player sees the bets of the
+  others and one number is drawn for all; stakes and winnings are written
+  when it is drawn. `POST /v1/casino/roulette` is unchanged.
+
 ## [0.17.0] - 2026-12-31
 
 ### Added
