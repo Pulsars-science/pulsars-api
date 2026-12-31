@@ -17,6 +17,7 @@
 
 pub mod conversations;
 pub mod friends;
+pub mod gifts;
 pub mod members;
 pub mod rooms;
 
@@ -53,6 +54,7 @@ pub fn router(state: &AppState) -> Router<AppState> {
             "/v1/members/{pseudo}/friend-requests",
             post(friends::request),
         )
+        .route("/v1/members/{pseudo}/brain-gifts", post(gifts::give))
         .route("/v1/friends", get(friends::index))
         .route("/v1/me/friend-qr", get(friends::qr))
         .route("/v1/me/friend-qr/regenerate", post(friends::renew_qr))

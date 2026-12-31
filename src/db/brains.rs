@@ -23,6 +23,9 @@ pub const LANGUAGE_LESSON: i32 = 5;
 /// Most brains an admin gives in one grant.
 pub const GRANT_MAX: i32 = 100_000;
 
+/// Most brains a member gives another in one gift.
+pub const GIFT_MAX: i32 = 100_000;
+
 /// The reward of a rank in the monthly standings of a subject.
 pub fn season_reward(rank: i64) -> i32 {
     match rank {
@@ -201,6 +204,72 @@ pub async fn grant(
     )
     .await?;
     Ok(Some(credited))
+}
+
+/// What became of a gift between two members.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Gift {
+    /// Moved; the giver's balance afterwards.
+    Given(i64),
+    /// This attempt had moved the brains already: nothing more.
+    Replayed(i64),
+    /// More than the giver's balance, which is given. Nothing is written
+    /// only if the caller rolls the transaction back.
+    Insufficient(i64),
+    /// One of the two accounts no longer exists.
+    Gone,
+}
+
+/// A member gives `amount` brains to another (`don`): a debit for the
+/// giver and a credit for the receiver, both under the key `don:<attempt>`,
+/// so that an attempt sent twice moves the brains once. Both rows are
+/// locked, lowest id first: two gifts crossing each other cannot deadlock,
+/// and the giver's balance cannot go below zero.
+pub async fn gift(
+    conn: &mut PgConnection,
+    from: (i64, &str),
+    to: (i64, &str),
+    amount: i32,
+    attempt: uuid::Uuid,
+    at: DateTime<Utc>,
+) -> Result<Gift, sqlx::Error> {
+    let locked: Vec<i64> =
+        sqlx::query_scalar("SELECT id FROM site.users WHERE id = ANY($1) ORDER BY id FOR UPDATE")
+            .bind(vec![from.0, to.0])
+            .fetch_all(&mut *conn)
+            .await?;
+    if locked.len() != 2 {
+        return Ok(Gift::Gone);
+    }
+    let key = format!("don:{attempt}");
+    let debited = credit(
+        conn,
+        from.0,
+        -amount,
+        "don",
+        &key,
+        json!({"to": to.0, "pseudo": to.1}),
+        at,
+    )
+    .await?;
+    let left = balance(conn, from.0).await?;
+    if debited == 0 {
+        return Ok(Gift::Replayed(left));
+    }
+    if left < 0 {
+        return Ok(Gift::Insufficient(left + i64::from(amount)));
+    }
+    credit(
+        conn,
+        to.0,
+        amount,
+        "don",
+        &key,
+        json!({"from": from.0, "pseudo": from.1}),
+        at,
+    )
+    .await?;
+    Ok(Gift::Given(left))
 }
 
 /// Locks the member's row: `None` when the account does not exist.
