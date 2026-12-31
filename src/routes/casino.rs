@@ -3,7 +3,7 @@
 //! Signed-in players only (a game token whose `sub` is an account). Every
 //! stake is debited and every winning credited in the brains ledger, in
 //! the transaction that draws the result, with `raison = 'casino'` and keys
-//! `roulette:<id>:mise|gain`, `blackjack:<id>:mise|double|gain`. A stake
+//! `roulette:<id>:mise|gain`, `blackjack:<id>:mise|double|double2|split|gain`. A stake
 //! larger than the balance is refused (409 `insufficient_brains`).
 
 use std::time::{Duration, Instant};
@@ -294,6 +294,22 @@ struct SeatView {
     done: bool,
     outcome: Option<Outcome>,
     payout: Option<i64>,
+    /// The second hand, once the seat has split (the fields above are the
+    /// first hand's).
+    split: Option<SplitView>,
+    /// The hand being played: 0, or 1 for the second hand of a split.
+    hand: usize,
+}
+
+#[derive(Debug, Serialize)]
+struct SplitView {
+    cards: Vec<CardView>,
+    total: u32,
+    soft: bool,
+    doubled: bool,
+    done: bool,
+    outcome: Option<Outcome>,
+    payout: Option<i64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -317,7 +333,7 @@ struct TableView {
     dealer: DealerView,
     seats: Vec<Option<SeatView>>,
     my_seat: Option<usize>,
-    /// What the player may do now: `bet`, `hit`, `stand`, `double`.
+    /// What the player may do now: `bet`, `hit`, `stand`, `double`, `split`.
     actions: Vec<&'static str>,
     balance: i64,
 }
@@ -359,6 +375,19 @@ fn table_view(st: &TableState, user_id: i64, balance: i64) -> TableView {
                     done: play.done,
                     outcome: play.outcome,
                     payout: play.payout,
+                    split: play.split.as_ref().map(|s| {
+                        let (total, soft) = blackjack::total(&s.cards);
+                        SplitView {
+                            cards: cards(&s.cards),
+                            total,
+                            soft,
+                            doubled: s.doubled,
+                            done: s.done,
+                            outcome: s.outcome,
+                            payout: s.payout,
+                        }
+                    }),
+                    hand: play.active(),
                 }
             })
         })
@@ -372,6 +401,7 @@ fn table_view(st: &TableState, user_id: i64, balance: i64) -> TableView {
             (Action::Hit, "hit"),
             (Action::Stand, "stand"),
             (Action::Double, "double"),
+            (Action::Split, "split"),
         ] {
             if st.open_action(i, action) {
                 actions.push(code);
@@ -556,8 +586,8 @@ pub struct ActionBody {
     pub action: Action,
 }
 
-/// `POST /v1/casino/blackjack/tables/{id}/action`: hit, stand or double,
-/// on the player's turn.
+/// `POST /v1/casino/blackjack/tables/{id}/action`: hit, stand, double or
+/// split, on the player's turn.
 pub async fn blackjack_action(
     State(state): State<AppState>,
     AuthUser(claims): AuthUser,
@@ -579,13 +609,19 @@ pub async fn blackjack_action(
             "This action is not open now.",
         ));
     }
-    if body.action == Action::Double {
-        let (bet, row) = st.seats[seat]
+    // A double or a split puts the bet on the table once more.
+    if matches!(body.action, Action::Double | Action::Split) {
+        let (bet, row, second, staked) = st.seats[seat]
             .as_ref()
             .and_then(|s| s.play.as_ref())
-            .map(|p| (p.bet, p.row))
+            .map(|p| (p.bet, p.row, p.active() == 1, p.staked()))
             .unwrap_or_default();
         let row = row.ok_or_else(|| no_table(path))?;
+        let key = match (body.action, second) {
+            (Action::Split, _) => "split",
+            (_, false) => "double",
+            (_, true) => "double2",
+        };
         let mut tx = state.db.begin().await?;
         let balance = brains::lock_balance(&mut tx, user_id)
             .await?
@@ -597,15 +633,19 @@ pub async fn blackjack_action(
             &mut tx,
             user_id,
             -bet,
-            &format!("blackjack:{row}:double"),
+            &format!("blackjack:{row}:{key}"),
             json!({"game": "blackjack", "hand": row.to_string()}),
         )
         .await?;
         // For a refund if the API stops before the end of the round.
-        sqlx::query("UPDATE game.casino_blackjack SET state = jsonb_set(state, '{doubled}', 'true') WHERE id = $1")
-            .bind(row)
-            .execute(&mut *tx)
-            .await?;
+        sqlx::query(
+            "UPDATE game.casino_blackjack
+                SET state = jsonb_set(state, '{staked}', to_jsonb($2::bigint)) WHERE id = $1",
+        )
+        .bind(row)
+        .bind(staked + bet)
+        .execute(&mut *tx)
+        .await?;
         tx.commit().await?;
     }
     st.act(seat, body.action, Instant::now());

@@ -41,7 +41,11 @@ A round: bets (15 s, shorter once everyone has bet), the deal (shoe
 shuffled for each round; dealt as soon as someone has the table open, even
 when only bots have bet, but bots never play for nobody), each seat in turn (20 s for a person, who stands when it runs
 out), the dealer (draws to 16, stands on every 17), payouts, 6 s of results.
-Hit, stand, or double on the first two cards. No split, no insurance. A
+Hit, stand, or double on the first two cards. Two first cards of the same
+value (a ten and a king count) may be split, once: the seat then plays two
+hands in turn, each with the bet and its own 20 s, each given a second card
+and played as usual, double included; split aces get one card each and
+stop, and a 21 on a split hand is not a natural. No insurance. A
 natural pays 3 to 2 (rounded down), a win 1 to 1, a tie gives the stake back.
 A person who has not read the table for 45 s, or has left, gets up at the
 next round.
@@ -59,12 +63,16 @@ over the balance is refused with 409 `insufficient_brains`.
 | `roulette:<spin>:gain` | + what the winning bets give back (stakes included); not written when 0 |
 | `blackjack:<hand>:mise` | − the bet |
 | `blackjack:<hand>:double` | − the bet again |
+| `blackjack:<hand>:split` | − the bet again, for the second hand |
+| `blackjack:<hand>:double2` | − the bet again, for a double on the second hand |
 | `blackjack:<hand>:gain` | + what the hand gives back (stake included); not written when 0 |
 | `blackjack:<hand>:rembourse` | + the stake of a hand the API left in play when it stopped |
 
 A person's hand is a row of `game.casino_blackjack`, written with the bet and
 settled at the end of the round; at the next start the API refunds the rows
-left in play (`outcome = 'refund'`).
+left in play (`outcome = 'refund'`). After a split the row holds both hands:
+`payout` is their sum, `outcome` is `win`, `push` or `lose` by comparing it
+to everything staked, and `state.split` has the second hand.
 
 ## 3. Endpoints
 
@@ -80,12 +88,16 @@ Game token required (`Authorization: Bearer`), for an account: a guest gets
   table is closed or the player no longer sits at it.
 - `POST /v1/casino/blackjack/tables/{id}/bet` `{"bet": 20}` → the table; 422
   `bet` (`not_open`, `below_minimum`, `above_maximum`), 409 `insufficient_brains`.
-- `POST /v1/casino/blackjack/tables/{id}/action` `{"action": "hit" | "stand" | "double"}` → the table.
+- `POST /v1/casino/blackjack/tables/{id}/action` `{"action": "hit" | "stand" | "double" | "split"}` → the table;
+  422 `action` `not_allowed`, 409 `insufficient_brains`.
 - `POST /v1/casino/blackjack/tables/{id}/leave`.
 
 The table: `{id, table, version, phase: "betting" | "playing" | "results",
 remaining_ms, turn, dealer: {cards, hidden, total, soft}, seats: [Seat | null]
-×5, my_seat, actions: ["bet" | "hit" | "stand" | "double"], balance}`. `Seat`:
+×5, my_seat, actions: ["bet" | "hit" | "stand" | "double" | "split"], balance}`. `Seat`:
 `{index, kind: "person" | "bot", name, me, bet, cards: [{rank, suit}], total,
-soft, doubled, done, outcome, payout}`. While cards are being played the
+soft, doubled, done, outcome, payout, split, hand}`. `split` is null, or the
+second hand once the seat has split: `{cards, total, soft, doubled, done,
+outcome, payout}`, the fields of `Seat` being then the first hand's; `bet` is
+the bet of each hand. `hand` is the hand being played, 0 or 1. While cards are being played the
 dealer shows one card (`hidden: 1`).
