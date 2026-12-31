@@ -273,3 +273,106 @@ async fn only_admins_give_brains() {
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert!(movements(&env, member.id).await.is_empty());
 }
+
+// --- Gifts between members -------------------------------------------------------
+
+async fn give(env: &Env, from: &TestMember, pseudo: &str, body: Value) -> (StatusCode, Value) {
+    Call::post(format!("/v1/members/{pseudo}/brain-gifts"))
+        .service()
+        .member(from)
+        .json(body)
+        .send(&env.app)
+        .await
+}
+
+#[tokio::test]
+async fn a_member_gives_brains_to_another_by_pseudo() {
+    let Some(env) = Env::new().await else { return };
+    let admin = env.member().verified().role("admin").create().await;
+    let ada = env.member().verified().create().await;
+    // Not a friend of Ada: a pseudo is enough.
+    let bob = env.member().verified().create().await;
+    grant(&env, &admin, json!({"pseudo": ada.pseudo, "amount": 50})).await;
+
+    let attempt = uuid::Uuid::new_v4().to_string();
+    let gift = json!({"amount": 20, "attempt": attempt});
+    let (status, body) = give(&env, &ada, &bob.pseudo.to_uppercase(), gift.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["data"],
+        json!({"pseudo": bob.pseudo, "amount": 20, "brains": 30})
+    );
+
+    // The same attempt again (a retry) moves nothing more.
+    let (status, body) = give(&env, &ada, &bob.pseudo, gift).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["data"]["brains"], 30);
+
+    let key = format!("don:{attempt}");
+    let given = movements(&env, ada.id).await;
+    assert_eq!(given.len(), 2);
+    assert_eq!(
+        given[1],
+        (
+            "don".to_owned(),
+            key.clone(),
+            -20,
+            json!({"to": bob.id, "pseudo": bob.pseudo})
+        )
+    );
+    assert_eq!(
+        movements(&env, bob.id).await,
+        vec![(
+            "don".to_owned(),
+            key,
+            20,
+            json!({"from": ada.id, "pseudo": ada.pseudo})
+        )]
+    );
+
+    // Each side reads the other's pseudo in their history.
+    let (_, body) = Call::get("/v1/me/brains")
+        .session(&bob.token)
+        .send(&env.app)
+        .await;
+    assert_eq!(body["data"][0]["reason"], "don");
+    assert_eq!(body["data"][0]["amount"], 20);
+    assert_eq!(body["data"][0]["pseudo"], ada.pseudo);
+}
+
+#[tokio::test]
+async fn gifts_refuse_what_the_giver_does_not_have() {
+    let Some(env) = Env::new().await else { return };
+    let admin = env.member().verified().role("admin").create().await;
+    let ada = env.member().verified().create().await;
+    let bob = env.member().verified().create().await;
+    grant(&env, &admin, json!({"pseudo": ada.pseudo, "amount": 10})).await;
+
+    // More than the balance: nothing moves.
+    let (status, body) = give(&env, &ada, &bob.pseudo, json!({"amount": 11})).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["reason"], "insufficient_brains");
+    assert_eq!(movements(&env, ada.id).await.len(), 1);
+    assert!(movements(&env, bob.id).await.is_empty());
+
+    // Oneself, nobody, a bad amount.
+    let (status, body) = give(&env, &ada, &ada.pseudo, json!({"amount": 1})).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    let (status, _) = give(&env, &ada, "personne-ici", json!({"amount": 1})).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    for amount in [json!(0), json!(-3), json!(100_001), json!("dix")] {
+        let (status, body) = give(&env, &ada, &bob.pseudo, json!({"amount": amount})).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    }
+
+    // The whole balance may go; a guest gives nothing.
+    let (status, body) = give(&env, &ada, &bob.pseudo, json!({"amount": 10})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["data"]["brains"], 0);
+    let (status, _) = Call::post(format!("/v1/members/{}/brain-gifts", bob.pseudo))
+        .service()
+        .json(json!({"amount": 1}))
+        .send(&env.app)
+        .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+}

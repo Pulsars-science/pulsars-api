@@ -21,6 +21,19 @@ spin carries 1 to 40 bets, each at least 1 brain:
 | `dozen` | 1–3 | 1–12, 13–24, 25–36 | 2 to 1 |
 | `column` | 1–3 | n mod 3 = 1, 2, 0 (not 0) | 2 to 1 |
 
+**The shared roulette table** (`/v1/casino/roulette/table`,
+`src/casino/tapis.rs`): one table for everyone, in memory, with the same
+bets and odds. Each player lays their bets on it and sees those of the
+others; one number is drawn for all. A round: bets (the clock starts with
+the first bet of the round: 20 s, shorter once every bettor reading the
+table is ready), the wheel (6 s; the number is drawn and the stakes are
+settled as it starts), the results (5 s), then a new round with a clear
+table. Nothing is debited while the bets lie on the table: a player whose
+balance no longer covers their bets when the number is drawn plays nothing
+(`void`). A player who has not read the table for 45 s leaves it at the
+next round. `POST /v1/casino/roulette`, a spin of one's own, stays for the
+front ends that still call it.
+
 **Blackjack** (`/v1/casino/blackjack`), several players (`src/casino/salle.rs`).
 Three levels (`TABLES` in `src/casino/blackjack.rs`), same rules, different
 limits and shoes:
@@ -59,7 +72,7 @@ over the balance is refused with 409 `insufficient_brains`.
 
 | Key | Amount |
 |---|---|
-| `roulette:<spin>:mise` | − total of the bets |
+| `roulette:<spin>:mise` | − total of the bets (`<spin>` is the round at the shared table) |
 | `roulette:<spin>:gain` | + what the winning bets give back (stakes included); not written when 0 |
 | `blackjack:<hand>:mise` | − the bet |
 | `blackjack:<hand>:double` | − the bet again |
@@ -81,6 +94,21 @@ Game token required (`Authorization: Bearer`), for an account: a guest gets
 
 - `POST /v1/casino/roulette` `{"bets": [{"kind": "red", "amount": 10}, {"kind": "number", "value": 17, "amount": 5}]}`
   → `{id, number, color, bets: [{kind, value?, amount, payout}], staked, won, balance}`.
+- `GET /v1/casino/roulette/table?since=<version>` → the shared table; sits
+  the player at it. With `since`, waits up to 8 s for a newer version (long
+  polling).
+- `POST /v1/casino/roulette/table/bets` `{"bets": [Bet], "ready": false}` →
+  the table. The list replaces the player's bets of the round (empty: takes
+  them back); `ready` asks for the wheel. 422 `bets` (`not_open` once the
+  bets are closed, `too_many`, `too_large`, `bets/<i>` for a bad bet), 409
+  `insufficient_brains` over the balance.
+
+  The roulette table: `{round, version, phase: "betting" | "spinning" |
+  "results", remaining_ms, number, color, history, players: [{name,
+  avatar_url, me, ready, bets: [{kind, value?, amount, payout}], staked, won,
+  void}], balance}`. `remaining_ms` is null while no bet lies on the table;
+  `number`, `color`, `payout` and `won` are null until the wheel starts;
+  `history` has the last 12 numbers, newest first.
 - `GET /v1/casino/blackjack` → `{tables: [{slug, min_bet, max_bet, decks, open_tables, people}], seat: {table_id, table} | null, balance}`.
 - `POST /v1/casino/blackjack/join` `{"table": "classique"}` → `{table_id, table}`.
 - `GET /v1/casino/blackjack/tables/{id}?since=<version>` → the table; with

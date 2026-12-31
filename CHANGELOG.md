@@ -6,6 +6,21 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-31
+
+### Added
+
+- The shared roulette table (`docs/contract/casino.md`): `GET
+  /v1/casino/roulette/table` (long polling) and `POST
+  /v1/casino/roulette/table/bets`. Every player sees the bets of the
+  others and one number is drawn for all; stakes and winnings are written
+  when it is drawn. `POST /v1/casino/roulette` is unchanged.
+- `POST /v1/members/{pseudo}/brain-gifts`: a member gives 1 to 100000 of
+  their brains to another, friend or not, by pseudo (reason `don`, key
+  `don:<attempt>`, `docs/contract/brains.md` §2). 409 `insufficient_brains`
+  over the giver's balance. `GET /v1/me/brains` names the other member of
+  a gift in `pseudo`.
+
 ## [0.17.0] - 2026-12-31
 
 ### Added
@@ -773,7 +788,8 @@ archive's `sql/`), `pg_hba.conf` and `/etc/pulsars-api/migrate.env`, then
 - `GET /healthz` answers 503 (`down`) until Laravel's JWKS has been loaded
   once.
 
-[Unreleased]: https://github.com/Pulsars-science/pulsars-api/compare/v0.17.0...HEAD
+[Unreleased]: https://github.com/Pulsars-science/pulsars-api/compare/v0.18.0...HEAD
+[0.18.0]: https://github.com/Pulsars-science/pulsars-api/compare/v0.17.0...v0.18.0
 [0.17.0]: https://github.com/Pulsars-science/pulsars-api/compare/v0.16.0...v0.17.0
 [0.16.0]: https://github.com/Pulsars-science/pulsars-api/compare/v0.15.0...v0.16.0
 [0.15.0]: https://github.com/Pulsars-science/pulsars-api/compare/v0.14.0...v0.15.0
