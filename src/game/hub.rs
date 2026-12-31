@@ -10,9 +10,14 @@ use sqlx::PgPool;
 use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
+use super::chess::game::{Action, ChessGame, Setup};
+use super::chess::runner::ChessRunner;
+use super::chess::{TimeControl, millis};
 use super::engine::{MatchSetup, SeatKind, SeatSetup};
 use super::matchmaking::{Queue, Waiting};
-use super::protocol::{AnswerFrame, ErrorCode, MatchFrame, RoomPlayer, ServerMsg, close};
+use super::protocol::{
+    AnswerFrame, ColorChoice, ErrorCode, MatchFrame, RoomPlayer, ServerMsg, close,
+};
 use super::rules::{Mode, QueueKey};
 use super::runner::{MatchCmd, Runner};
 use super::store::GhostRun;
@@ -68,6 +73,24 @@ pub enum Command {
     RoomStart,
     Answer(AnswerFrame),
     MatchLeave(MatchFrame),
+    ChessQueueJoin {
+        clock: TimeControl,
+        /// Accounts: chess rating (1500 if none).
+        rating: f64,
+    },
+    ChessQueueLeave,
+    ChessRoomCreate {
+        clock: TimeControl,
+        color: ColorChoice,
+    },
+    ChessRoomJoin {
+        code: String,
+    },
+    ChessRoomLeave,
+    ChessAct {
+        game_id: String,
+        action: Action,
+    },
 }
 
 /// What a match runner reports.
@@ -114,8 +137,32 @@ struct Session {
     outbox: Outbox,
 }
 
+/// What a player waits for: only players of the same pool are paired.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Pool {
+    Duel(QueueKey),
+    Chess(TimeControl),
+}
+
+impl Pool {
+    fn is_chess(self) -> bool {
+        matches!(self, Pool::Chess(_))
+    }
+
+    fn joined(self, ranked: bool) -> ServerMsg {
+        match self {
+            Pool::Duel(key) => ServerMsg::QueueJoined {
+                subject: key.subject,
+                rules: key.rules,
+                ranked,
+            },
+            Pool::Chess(clock) => ServerMsg::ChessQueueJoined { clock, ranked },
+        }
+    }
+}
+
 struct Queued {
-    key: QueueKey,
+    pool: Pool,
     ranked: bool,
     joined_at: i64,
     ghost_available: bool,
@@ -128,6 +175,17 @@ struct Room {
     /// In seat order; the first one is the host.
     members: Vec<Arc<Player>>,
     playing: Option<Uuid>,
+}
+
+/// A private chess room. It waits for the second player, then lasts as
+/// long as the game, so that a third one learns that it is full.
+struct ChessRoom {
+    clock: TimeControl,
+    /// The creator's.
+    color: ColorChoice,
+    creator: Arc<Player>,
+    created_at: i64,
+    playing: bool,
 }
 
 struct LiveMatch {
@@ -194,6 +252,8 @@ pub fn spawn(db: PgPool, settings: Arc<GameSettings>, clock: Clock) -> mpsc::Sen
         queued: HashMap::new(),
         rooms: HashMap::new(),
         room_of: HashMap::new(),
+        chess_rooms: HashMap::new(),
+        chess_room_of: HashMap::new(),
         matches: HashMap::new(),
         playing: HashMap::new(),
     };
@@ -214,10 +274,13 @@ struct Hub {
     /// Guest resume token → guest.
     resume: HashMap<String, Arc<Player>>,
     resume_of: HashMap<PlayerId, String>,
-    queues: HashMap<(QueueKey, bool), Queue<PlayerId>>,
+    queues: HashMap<(Pool, bool), Queue<PlayerId>>,
     queued: HashMap<PlayerId, Queued>,
     rooms: HashMap<String, Room>,
     room_of: HashMap<PlayerId, String>,
+    chess_rooms: HashMap<String, ChessRoom>,
+    /// The waiting chess room of each creator.
+    chess_room_of: HashMap<PlayerId, String>,
     matches: HashMap<Uuid, LiveMatch>,
     /// Match and seat of every player in a live match.
     playing: HashMap<PlayerId, (Uuid, usize)>,
@@ -284,7 +347,8 @@ impl Hub {
                 .filter(|s| s.player.is_guest())
                 .count(),
             queued: self.queued.len(),
-            rooms_open: self.rooms.values().filter(|r| r.playing.is_none()).count(),
+            rooms_open: self.rooms.values().filter(|r| r.playing.is_none()).count()
+                + self.chess_room_of.len(),
             players_in_matches: self.playing.len(),
             matches: self
                 .matches
@@ -370,12 +434,9 @@ impl Hub {
 
         // A session that replaced another one picks up where it was.
         if let Some(q) = self.queued.get(&player.id) {
-            outbox.send(&ServerMsg::QueueJoined {
-                subject: q.key.subject,
-                rules: q.key.rules,
-                ranked: q.ranked,
-            });
+            outbox.send(&q.pool.joined(q.ranked));
         }
+        self.send_chess_room(player.id, &outbox);
         if let Some(code) = self.room_of.get(&player.id).cloned() {
             self.broadcast_room(&code);
         }
@@ -415,6 +476,7 @@ impl Hub {
             self.online.remove(&player.id);
         }
         self.leave_queue(player.id);
+        self.close_chess_room(player.id);
         if let Some(code) = self.room_of.get(&player.id).cloned()
             && self.rooms.get(&code).is_some_and(|r| r.playing.is_none())
         {
@@ -447,52 +509,19 @@ impl Hub {
                 rating,
                 ghost_available,
             } => {
-                if self.playing.contains_key(&player.id) || self.room_of.contains_key(&player.id) {
+                if self.busy(player.id, false) || self.room_of.contains_key(&player.id) {
                     return error(ErrorCode::AlreadyPlaying, "Leave your match or room first.");
                 }
-                let ranked = !player.is_guest();
-                if let Some(q) = self.queued.get(&player.id)
-                    && q.key == key
-                {
-                    // Already waiting there: keep the place.
-                    return outbox.send(&ServerMsg::QueueJoined {
-                        subject: key.subject,
-                        rules: key.rules,
-                        ranked,
-                    });
-                }
-                self.leave_queue(player.id);
-                let now = self.clock.now_ms();
-                self.queues.entry((key, ranked)).or_default().join(Waiting {
-                    player: player.id,
-                    // Guests are paired by arrival order.
-                    rating: if ranked { rating } else { 1500.0 },
-                    joined_at: now,
-                });
-                self.queued.insert(
-                    player.id,
-                    Queued {
-                        key,
-                        ranked,
-                        joined_at: now,
-                        ghost_available,
-                        reported: 0,
-                    },
-                );
-                outbox.send(&ServerMsg::QueueJoined {
-                    subject: key.subject,
-                    rules: key.rules,
-                    ranked,
-                });
-                self.pair((key, ranked), now);
-                self.queue_gauge();
+                self.join_queue(player, outbox, Pool::Duel(key), rating, ghost_available);
             }
             Command::QueueLeave => {
-                self.leave_queue(player.id);
+                if !self.queued_in(player.id, true) {
+                    self.leave_queue(player.id);
+                }
                 outbox.send(&ServerMsg::QueueLeft);
             }
             Command::GhostStart { key, ghost } => {
-                if self.playing.contains_key(&player.id) || self.room_of.contains_key(&player.id) {
+                if self.busy(player.id, false) || self.room_of.contains_key(&player.id) {
                     return error(ErrorCode::AlreadyPlaying, "Leave your match or room first.");
                 }
                 if self.leave_queue(player.id) {
@@ -514,7 +543,7 @@ impl Hub {
                 self.create_match(Mode::Ghost, false, key, seed, seats, None);
             }
             Command::RoomCreate { key } => {
-                if self.playing.contains_key(&player.id) || self.room_of.contains_key(&player.id) {
+                if self.busy(player.id, false) || self.room_of.contains_key(&player.id) {
                     return error(ErrorCode::AlreadyPlaying, "Leave your match or room first.");
                 }
                 if self.leave_queue(player.id) {
@@ -534,7 +563,7 @@ impl Hub {
             }
             Command::RoomJoin { code } => {
                 let code = code.trim().to_ascii_uppercase();
-                if self.playing.contains_key(&player.id) {
+                if self.busy(player.id, false) {
                     return error(ErrorCode::AlreadyPlaying, "Leave your match first.");
                 }
                 if let Some(current) = self.room_of.get(&player.id) {
@@ -590,7 +619,7 @@ impl Hub {
                     room.playing = Some(id);
                 }
             }
-            Command::Answer(frame) => match self.playing.get(&player.id).copied() {
+            Command::Answer(frame) => match self.playing_at(player.id, false) {
                 Some((match_id, seat)) => {
                     if let Some(m) = self.matches.get(&match_id) {
                         let _ = m.commands.send(MatchCmd::Answer { seat, frame });
@@ -598,7 +627,7 @@ impl Hub {
                 }
                 None => error(ErrorCode::NotAllowed, "You are not in a match."),
             },
-            Command::MatchLeave(frame) => match self.playing.get(&player.id).copied() {
+            Command::MatchLeave(frame) => match self.playing_at(player.id, false) {
                 Some((match_id, seat)) if match_id.to_string() == frame.match_id => {
                     if let Some(m) = self.matches.get(&match_id) {
                         let _ = m.commands.send(MatchCmd::Leave { seat });
@@ -610,7 +639,192 @@ impl Hub {
                 }
                 _ => error(ErrorCode::NotAllowed, "You are not in this match."),
             },
+            Command::ChessQueueJoin { clock, rating } => {
+                if self.busy(player.id, true) || self.chess_room_of.contains_key(&player.id) {
+                    return error(ErrorCode::AlreadyPlaying, "Leave your game or room first.");
+                }
+                self.join_queue(player, outbox, Pool::Chess(clock), rating, false);
+            }
+            Command::ChessQueueLeave => {
+                if !self.queued_in(player.id, false) {
+                    self.leave_queue(player.id);
+                }
+                outbox.send(&ServerMsg::ChessQueueLeft);
+            }
+            Command::ChessRoomCreate { clock, color } => {
+                if self.busy(player.id, true) || self.chess_room_of.contains_key(&player.id) {
+                    return error(ErrorCode::AlreadyPlaying, "Leave your game or room first.");
+                }
+                if self.leave_queue(player.id) {
+                    outbox.send(&ServerMsg::ChessQueueLeft);
+                }
+                let code = self.new_code();
+                self.chess_rooms.insert(
+                    code.clone(),
+                    ChessRoom {
+                        clock,
+                        color,
+                        creator: player.clone(),
+                        created_at: self.clock.now_ms(),
+                        playing: false,
+                    },
+                );
+                self.chess_room_of.insert(player.id, code);
+                self.send_chess_room(player.id, outbox);
+            }
+            Command::ChessRoomJoin { code } => {
+                let code = code.trim().to_ascii_uppercase();
+                if self.busy(player.id, true) {
+                    return error(ErrorCode::AlreadyPlaying, "Leave your game first.");
+                }
+                if let Some(current) = self.chess_room_of.get(&player.id) {
+                    if *current == code {
+                        return self.send_chess_room(player.id, outbox);
+                    }
+                    return error(ErrorCode::AlreadyPlaying, "Leave your room first.");
+                }
+                let Some(room) = self.chess_rooms.get_mut(&code) else {
+                    return error(ErrorCode::RoomNotFound, "No room has this code.");
+                };
+                if room.playing {
+                    return error(ErrorCode::RoomFull, "This room is full.");
+                }
+                room.playing = true;
+                let (clock, color, creator) = (room.clock, room.color, room.creator.clone());
+                self.chess_room_of.remove(&creator.id);
+                if self.leave_queue(player.id) {
+                    outbox.send(&ServerMsg::ChessQueueLeft);
+                }
+                let creator = (creator, None);
+                let guest = (player.clone(), None);
+                let seats = match color {
+                    ColorChoice::White => [creator, guest],
+                    ColorChoice::Black => [guest, creator],
+                    ColorChoice::Random => shuffled(creator, guest),
+                };
+                self.create_chess(false, clock, seats, Some(code));
+            }
+            Command::ChessRoomLeave => {
+                self.close_chess_room(player.id);
+                outbox.send(&ServerMsg::ChessRoomClosed { reason: "left" });
+            }
+            Command::ChessAct { game_id, action } => match self.playing_at(player.id, true) {
+                Some((id, seat)) if id.to_string() == game_id => {
+                    if let Some(m) = self.matches.get(&id) {
+                        let _ = m.commands.send(MatchCmd::Chess { seat, action });
+                    }
+                }
+                _ => error(ErrorCode::NotAllowed, "You are not in this game."),
+            },
         }
+    }
+
+    /// Is the player in a match of any kind, or waiting on the other side:
+    /// for a chess command, in a duel queue or room; for a duel command, in
+    /// a chess one?
+    fn busy(&self, player: PlayerId, chess: bool) -> bool {
+        let elsewhere = if chess {
+            self.room_of.contains_key(&player)
+        } else {
+            self.chess_room_of.contains_key(&player)
+        };
+        elsewhere || self.playing.contains_key(&player) || self.queued_in(player, !chess)
+    }
+
+    /// Is the player waiting in a chess queue (or a duel one)?
+    fn queued_in(&self, player: PlayerId, chess: bool) -> bool {
+        self.queued
+            .get(&player)
+            .is_some_and(|q| q.pool.is_chess() == chess)
+    }
+
+    /// Match and seat of the player, if it is a chess game (or a duel).
+    fn playing_at(&self, player: PlayerId, chess: bool) -> Option<(Uuid, usize)> {
+        let (id, seat) = self.playing.get(&player).copied()?;
+        let mode = self.matches.get(&id)?.mode;
+        ((mode == Mode::Chess) == chess).then_some((id, seat))
+    }
+
+    fn join_queue(
+        &mut self,
+        player: &Arc<Player>,
+        outbox: &Outbox,
+        pool: Pool,
+        rating: f64,
+        ghost_available: bool,
+    ) {
+        let ranked = !player.is_guest();
+        if self.queued.get(&player.id).is_some_and(|q| q.pool == pool) {
+            // Already waiting there: keep the place.
+            return outbox.send(&pool.joined(ranked));
+        }
+        self.leave_queue(player.id);
+        let now = self.clock.now_ms();
+        self.queues
+            .entry((pool, ranked))
+            .or_default()
+            .join(Waiting {
+                player: player.id,
+                // Guests are paired by arrival order.
+                rating: if ranked { rating } else { 1500.0 },
+                joined_at: now,
+            });
+        self.queued.insert(
+            player.id,
+            Queued {
+                pool,
+                ranked,
+                joined_at: now,
+                ghost_available,
+                reported: 0,
+            },
+        );
+        outbox.send(&pool.joined(ranked));
+        self.pair((pool, ranked), now);
+        self.queue_gauge();
+    }
+
+    /// `chess.room.state`, if the player waits in a room of theirs.
+    fn send_chess_room(&self, player: PlayerId, outbox: &Outbox) {
+        if let Some(code) = self.chess_room_of.get(&player)
+            && let Some(room) = self.chess_rooms.get(code)
+        {
+            outbox.send(&ServerMsg::ChessRoomState {
+                code: code.clone(),
+                clock: room.clock,
+                color: room.color,
+            });
+        }
+    }
+
+    /// Closes the room the player waits in, if any.
+    fn close_chess_room(&mut self, player: PlayerId) {
+        if let Some(code) = self.chess_room_of.remove(&player) {
+            self.chess_rooms.remove(&code);
+        }
+    }
+
+    /// Closes the chess rooms nobody joined in time.
+    fn expire_chess_rooms(&mut self, now: i64) {
+        let limit = now - millis(self.settings.chess.room_ttl);
+        let expired: Vec<PlayerId> = self
+            .chess_rooms
+            .values()
+            .filter(|r| !r.playing && r.created_at <= limit)
+            .map(|r| r.creator.id)
+            .collect();
+        for player in expired {
+            self.close_chess_room(player);
+            if let Some(outbox) = self.outbox(player) {
+                outbox.send(&ServerMsg::ChessRoomClosed { reason: "expired" });
+            }
+        }
+    }
+
+    /// The outbox of a connected player.
+    fn outbox(&self, player: PlayerId) -> Option<Outbox> {
+        let session = self.online.get(&player)?;
+        self.sessions.get(session).map(|s| s.outbox.clone())
     }
 
     /// Removes the player from any queue. True if they were waiting.
@@ -618,10 +832,10 @@ impl Hub {
         let Some(q) = self.queued.remove(&player) else {
             return false;
         };
-        if let Some(queue) = self.queues.get_mut(&(q.key, q.ranked)) {
+        if let Some(queue) = self.queues.get_mut(&(q.pool, q.ranked)) {
             queue.leave(&player);
             if queue.is_empty() {
-                self.queues.remove(&(q.key, q.ranked));
+                self.queues.remove(&(q.pool, q.ranked));
             }
         }
         self.queue_gauge();
@@ -632,12 +846,12 @@ impl Hub {
         metrics::gauge!(names::GAME_QUEUED).set(self.queued.len() as f64);
     }
 
-    fn pair(&mut self, queue: (QueueKey, bool), now: i64) {
+    fn pair(&mut self, queue: (Pool, bool), now: i64) {
         let pairs = match self.queues.get_mut(&queue) {
             Some(q) => q.pair(now),
             None => return,
         };
-        let (key, ranked) = queue;
+        let (pool, ranked) = queue;
         for (a, b) in pairs {
             self.queued.remove(&a.player);
             self.queued.remove(&b.player);
@@ -655,8 +869,16 @@ impl Hub {
                 continue;
             };
             let display = |rating: f64| ranked.then(|| rating.round() as i32);
-            let seats = vec![live_seat(&pa, display(ra)), live_seat(&pb, display(rb))];
-            self.create_match(Mode::Duel, ranked, key, new_seed(), seats, None);
+            match pool {
+                Pool::Duel(key) => {
+                    let seats = vec![live_seat(&pa, display(ra)), live_seat(&pb, display(rb))];
+                    self.create_match(Mode::Duel, ranked, key, new_seed(), seats, None);
+                }
+                Pool::Chess(clock) => {
+                    let seats = shuffled((pa, display(ra)), (pb, display(rb)));
+                    self.create_chess(ranked, clock, seats, None);
+                }
+            }
         }
         if self.queues.get(&queue).is_some_and(Queue::is_empty) {
             self.queues.remove(&queue);
@@ -666,7 +888,8 @@ impl Hub {
 
     fn on_tick(&mut self) {
         let now = self.clock.now_ms();
-        let keys: Vec<(QueueKey, bool)> = self.queues.keys().copied().collect();
+        self.expire_chess_rooms(now);
+        let keys: Vec<(Pool, bool)> = self.queues.keys().copied().collect();
         for key in keys {
             self.pair(key, now);
         }
@@ -676,9 +899,13 @@ impl Hub {
             let waited = now - q.joined_at;
             if every > 0 && waited / every > q.reported {
                 q.reported = waited / every;
-                let msg = ServerMsg::QueueWaiting {
-                    seconds: u64::try_from(waited / 1000).unwrap_or(0),
-                    ghost_available: q.ghost_available && waited >= ghost_after,
+                let seconds = u64::try_from(waited / 1000).unwrap_or(0);
+                let msg = match q.pool {
+                    Pool::Duel(_) => ServerMsg::QueueWaiting {
+                        seconds,
+                        ghost_available: q.ghost_available && waited >= ghost_after,
+                    },
+                    Pool::Chess(_) => ServerMsg::ChessQueueWaiting { seconds },
                 };
                 if let Some(s) = self.online.get(player).and_then(|s| self.sessions.get(s)) {
                     s.outbox.send(&msg);
@@ -695,7 +922,7 @@ impl Hub {
                     char::from(CODE_ALPHABET.get(i).copied().unwrap_or(b'A'))
                 })
                 .collect();
-            if !self.rooms.contains_key(&code) {
+            if !self.rooms.contains_key(&code) && !self.chess_rooms.contains_key(&code) {
                 return code;
             }
         }
@@ -779,6 +1006,9 @@ impl Hub {
         for player in m.seats.iter().flatten() {
             self.release(*player, match_id);
         }
+        if let Some(code) = &m.room {
+            self.chess_rooms.remove(code);
+        }
         if let Some(code) = m.room
             && let Some(room) = self.rooms.get_mut(&code)
         {
@@ -822,12 +1052,7 @@ impl Hub {
             match &setup.kind {
                 SeatKind::Live(player) => {
                     self.playing.insert(player.id, (id, seat));
-                    outboxes.push(
-                        self.online
-                            .get(&player.id)
-                            .and_then(|s| self.sessions.get(s))
-                            .map(|s| s.outbox.clone()),
-                    );
+                    outboxes.push(self.outbox(player.id));
                     players.push(Some(player.id));
                 }
                 SeatKind::Ghost { .. } => {
@@ -869,6 +1094,55 @@ impl Hub {
         );
         id
     }
+
+    /// Starts a chess game; `seats` is White, then Black.
+    fn create_chess(
+        &mut self,
+        ranked: bool,
+        clock: TimeControl,
+        seats: [(Arc<Player>, Option<i32>); 2],
+        room: Option<String>,
+    ) {
+        let id = Uuid::now_v7();
+        let now = self.clock.now_ms();
+        let players = seats.each_ref().map(|(player, _)| player.id);
+        for (seat, player) in players.iter().enumerate() {
+            self.playing.insert(*player, (id, seat));
+        }
+        let (commands, rx) = mpsc::unbounded_channel();
+        let setup = Setup {
+            id,
+            ranked,
+            clock,
+            created_at: now,
+            seats,
+        };
+        let runner = ChessRunner {
+            game: ChessGame::new(setup, &self.settings.chess),
+            outboxes: players.iter().map(|p| self.outbox(*p)).collect(),
+            commands: rx,
+            hub: self.me.clone(),
+            db: self.db.clone(),
+            clock: self.clock,
+        };
+        tokio::spawn(runner.run());
+        self.matches.insert(
+            id,
+            LiveMatch {
+                commands,
+                seed: 0,
+                mode: Mode::Chess,
+                starts_at: now,
+                room,
+                seats: players.map(Some).into(),
+            },
+        );
+    }
+}
+
+/// The two in a random order: who plays White.
+fn shuffled<T>(a: T, b: T) -> [T; 2] {
+    if random_below(2) == 0 { [a, b] } else { [b, a] }
 }
 
 fn live_seat(player: &Arc<Player>, rating: Option<i32>) -> SeatSetup {

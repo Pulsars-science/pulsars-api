@@ -4,8 +4,18 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::flash::Subject;
 
-/// Every subject key a client may send, `all` included.
+/// Every subject key of the duels, `all` included: those of the seasons.
 pub const SUBJECT_KEYS: &[&str] = &["maths", "physics", "chemistry", "computer-science", "all"];
+
+/// Every key with a rating and a leaderboard: the duels' and chess.
+pub const RATING_KEYS: &[&str] = &[
+    "maths",
+    "physics",
+    "chemistry",
+    "computer-science",
+    "all",
+    super::chess::SUBJECT,
+];
 
 /// A subject, or `all` (`None`): selects the generators of a match and the
 /// rating it counts for.
@@ -169,6 +179,8 @@ pub enum Mode {
     Room,
     /// Against a recorded run.
     Ghost,
+    /// A chess game (`chess-protocol.md`), from matchmaking or a room.
+    Chess,
 }
 
 impl Mode {
@@ -178,6 +190,7 @@ impl Mode {
             Mode::Duel => "duel",
             Mode::Room => "room",
             Mode::Ghost => "ghost",
+            Mode::Chess => "chess",
         }
     }
 
@@ -187,6 +200,7 @@ impl Mode {
             Mode::Duel => "flash-duel",
             Mode::Room => "flash-room",
             Mode::Ghost => "flash-ghost",
+            Mode::Chess => "chess",
         }
     }
 
@@ -195,6 +209,7 @@ impl Mode {
             "duel" => Some(Mode::Duel),
             "room" => Some(Mode::Room),
             "ghost" => Some(Mode::Ghost),
+            "chess" => Some(Mode::Chess),
             _ => None,
         }
     }
@@ -261,5 +276,9 @@ mod tests {
             assert_eq!(SubjectKey::parse(key).map(SubjectKey::key), Some(*key));
         }
         assert_eq!(SubjectKey::parse("biology"), None);
+        // Chess has a rating, but no duel and no season.
+        assert_eq!(SubjectKey::parse("chess"), None);
+        assert!(RATING_KEYS.starts_with(SUBJECT_KEYS));
+        assert_eq!(RATING_KEYS.last(), Some(&"chess"));
     }
 }

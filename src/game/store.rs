@@ -3,6 +3,7 @@
 //! brains of its account players in `site` (`docs/contract/brains.md`).
 
 use chrono::{DateTime, Utc};
+use serde::Serialize;
 use serde_json::Value;
 use sqlx::types::Json;
 use sqlx::{PgPool, Postgres, Transaction};
@@ -12,7 +13,7 @@ use super::engine::{AnswerLog, Final, Match, SeatKind};
 use super::glicko::{self, Rating};
 use super::protocol::EndReason;
 use super::ranking::Outcome;
-use super::rules::{QueueKey, SubjectKey};
+use super::rules::{Mode, QueueKey};
 use crate::db::brains;
 
 /// The migrations of `migrations/`, embedded at build time.
@@ -56,13 +57,13 @@ pub fn timestamp(ms: i64) -> DateTime<Utc> {
 #[derive(Debug, Clone)]
 pub struct StartRow {
     pub id: Uuid,
-    mode: &'static str,
-    ranked: bool,
-    subject: &'static str,
-    rules: Value,
-    seed: i32,
-    created_at: DateTime<Utc>,
-    started_at: DateTime<Utc>,
+    pub(super) mode: &'static str,
+    pub(super) ranked: bool,
+    pub(super) subject: &'static str,
+    pub(super) rules: Value,
+    pub(super) seed: i32,
+    pub(super) created_at: DateTime<Utc>,
+    pub(super) started_at: DateTime<Utc>,
 }
 
 impl StartRow {
@@ -102,7 +103,7 @@ pub async fn insert_start(pool: &PgPool, row: &StartRow) -> Result<(), sqlx::Err
 }
 
 /// Rating change of a seat in a ranked match.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct RatingChange {
     pub before: i32,
     pub after: i32,
@@ -119,29 +120,24 @@ pub async fn finish(
     result: &Final,
 ) -> Result<Vec<Option<RatingChange>>, sqlx::Error> {
     let mut tx = pool.begin().await?;
-    sqlx::query(
-        "INSERT INTO game.matches
-                (id, mode, ranked, subject, rules, seed, created_at, started_at, ended_at, end_reason)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-         ON CONFLICT (id) DO UPDATE
-            SET ranked = EXCLUDED.ranked, ended_at = EXCLUDED.ended_at,
-                end_reason = EXCLUDED.end_reason",
-    )
-    .bind(m.id)
-    .bind(m.mode.key())
-    .bind(result.ranked)
-    .bind(m.key.subject.key())
-    .bind(Json(m.key.rules.to_json()))
-    .bind(i32::try_from(m.seed).unwrap_or(1))
-    .bind(timestamp(m.created_at))
-    .bind(timestamp(m.starts_at))
-    .bind(timestamp(result.ended_at))
-    .bind(result.reason.key())
-    .execute(&mut *tx)
-    .await?;
+    let row = StartRow {
+        ranked: result.ranked,
+        ..StartRow::of(m)
+    };
+    write_end(&mut tx, &row, result.ended_at, result.reason).await?;
 
     let changes = if result.ranked {
-        update_ratings(&mut tx, m, result).await?
+        let accounts = m
+            .seats()
+            .iter()
+            .enumerate()
+            .filter_map(|(seat, s)| {
+                let user_id = s.player()?.user_id()?;
+                let outcome = result.places.get(seat).map_or(Outcome::Draw, |p| p.1);
+                Some((seat, user_id, outcome))
+            })
+            .collect();
+        update_ratings(&mut tx, m.key.subject.key(), m.seats().len(), accounts).await?
     } else {
         vec![None; m.seats().len()]
     };
@@ -191,28 +187,51 @@ pub async fn finish(
     Ok(changes)
 }
 
-/// Glicko-2 update of the account players of a ranked match, each against
-/// every other one (a duel: one opponent). Rows are locked in `user_id`
-/// order so that concurrent matches cannot deadlock.
-async fn update_ratings(
+/// The `game.matches` row of a match that ended, whether or not its start
+/// was recorded.
+pub(super) async fn write_end(
     tx: &mut Transaction<'_, Postgres>,
-    m: &Match,
-    result: &Final,
-) -> Result<Vec<Option<RatingChange>>, sqlx::Error> {
-    let subject = m.key.subject.key();
-    let mut accounts: Vec<(usize, i64)> = m
-        .seats()
-        .iter()
-        .enumerate()
-        .filter_map(|(i, s)| match &s.kind {
-            SeatKind::Live(p) => p.user_id().map(|id| (i, id)),
-            SeatKind::Ghost { .. } => None,
-        })
-        .collect();
-    accounts.sort_by_key(|(_, id)| *id);
+    row: &StartRow,
+    ended_at: i64,
+    reason: EndReason,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO game.matches
+                (id, mode, ranked, subject, rules, seed, created_at, started_at, ended_at, end_reason)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+         ON CONFLICT (id) DO UPDATE
+            SET ranked = EXCLUDED.ranked, ended_at = EXCLUDED.ended_at,
+                end_reason = EXCLUDED.end_reason",
+    )
+    .bind(row.id)
+    .bind(row.mode)
+    .bind(row.ranked)
+    .bind(row.subject)
+    .bind(Json(&row.rules))
+    .bind(row.seed)
+    .bind(row.created_at)
+    .bind(row.started_at)
+    .bind(timestamp(ended_at))
+    .bind(reason.key())
+    .execute(&mut **tx)
+    .await
+    .map(|_| ())
+}
 
-    let mut before = vec![None; m.seats().len()];
-    for (seat, user_id) in &accounts {
+/// Glicko-2 update of the account players `(seat, user_id, outcome)` of a
+/// ranked match of `seats` seats, each against every other one (a duel: one
+/// opponent). Rows are locked in `user_id` order so that concurrent matches
+/// cannot deadlock.
+pub(super) async fn update_ratings(
+    tx: &mut Transaction<'_, Postgres>,
+    subject: &str,
+    seats: usize,
+    mut accounts: Vec<(usize, i64, Outcome)>,
+) -> Result<Vec<Option<RatingChange>>, sqlx::Error> {
+    accounts.sort_by_key(|(_, id, _)| *id);
+
+    let mut before = vec![None; seats];
+    for (seat, user_id, _) in &accounts {
         let row: Option<(f64, f64, f64)> = sqlx::query_as(
             "SELECT rating, rd, volatility FROM game.ratings
               WHERE user_id = $1 AND subject = $2 FOR UPDATE",
@@ -230,14 +249,13 @@ async fn update_ratings(
         );
     }
 
-    let mut changes = vec![None; m.seats().len()];
-    for (seat, user_id) in &accounts {
+    let mut changes = vec![None; seats];
+    for (seat, user_id, outcome) in &accounts {
         let Some(mine) = before[*seat] else { continue };
-        let outcome = result.places.get(*seat).map_or(Outcome::Draw, |p| p.1);
         let games: Vec<glicko::Game> = accounts
             .iter()
-            .filter(|(other, _)| other != seat)
-            .filter_map(|(other, _)| before[*other])
+            .filter(|(other, _, _)| other != seat)
+            .filter_map(|(other, _, _)| before[*other])
             .map(|opponent| glicko::Game {
                 opponent,
                 score: outcome.score(),
@@ -313,41 +331,59 @@ async fn record_result(
     user_id: i64,
     outcome: Outcome,
 ) -> Result<(), sqlx::Error> {
-    // `timestamp(0)`, as Laravel stored the event's `ended_at`.
-    let ended_at = timestamp(result.ended_at - result.ended_at.rem_euclid(1000));
+    let ended_at = whole_second(result.ended_at);
     let match_id = m.id.to_string();
     let Some(_) =
         brains::credit_match(tx, user_id, &match_id, outcome == Outcome::Win, ended_at).await?
     else {
         return Ok(());
     };
+    insert_result(tx, m.id, user_id, m.mode, result.ranked, outcome, ended_at).await
+}
+
+/// `timestamp(0)`, as Laravel stored the event's `ended_at`.
+pub(super) fn whole_second(ms: i64) -> DateTime<Utc> {
+    timestamp(ms - ms.rem_euclid(1000))
+}
+
+/// The `site.game_results` row of an account that exists (its row is
+/// locked by the caller), from which the site computes the XP.
+pub(super) async fn insert_result(
+    tx: &mut Transaction<'_, Postgres>,
+    match_id: Uuid,
+    user_id: i64,
+    mode: Mode,
+    ranked: bool,
+    outcome: Outcome,
+    ended_at: DateTime<Utc>,
+) -> Result<(), sqlx::Error> {
     sqlx::query(
         "INSERT INTO site.game_results (match_id, user_id, mode, ranked, outcome, ended_at)
          VALUES ($1, $2, $3, $4, $5, $6)
          ON CONFLICT (match_id, user_id) DO NOTHING",
     )
-    .bind(m.id)
+    .bind(match_id)
     .bind(user_id)
-    .bind(m.mode.result_key())
-    .bind(result.ranked)
+    .bind(mode.result_key())
+    .bind(ranked)
     .bind(outcome.key())
     .bind(ended_at.naive_utc())
     .execute(&mut **tx)
-    .await?;
-    Ok(())
+    .await
+    .map(|_| ())
 }
 
 /// A player's rating for a subject, if they ever played ranked.
 pub async fn rating(
     pool: &PgPool,
     user_id: i64,
-    subject: SubjectKey,
+    subject: &str,
 ) -> Result<Option<Rating>, sqlx::Error> {
     let row: Option<(f64, f64, f64)> = sqlx::query_as(
         "SELECT rating, rd, volatility FROM game.ratings WHERE user_id = $1 AND subject = $2",
     )
     .bind(user_id)
-    .bind(subject.key())
+    .bind(subject)
     .fetch_optional(pool)
     .await?;
     Ok(row.map(|(rating, rd, volatility)| Rating {
@@ -453,7 +489,7 @@ pub struct LeaderRow {
 /// still exists. Equal shown ratings share a rank.
 pub async fn leaderboard(
     pool: &PgPool,
-    subject: SubjectKey,
+    subject: &str,
     limit: i64,
 ) -> Result<Vec<LeaderRow>, sqlx::Error> {
     sqlx::query_as(
@@ -466,7 +502,7 @@ pub async fn leaderboard(
           ORDER BY r.rating DESC, r.games DESC, r.user_id
           LIMIT $2",
     )
-    .bind(subject.key())
+    .bind(subject)
     .bind(limit)
     .fetch_all(pool)
     .await

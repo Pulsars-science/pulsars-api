@@ -6,6 +6,27 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-12-31
+
+### Upgrading
+
+- Run `pulsars-api migrate` before restarting the service: a new table,
+  `game.chess_games`, and `chess` accepted as a mode of `game.matches` and
+  as a subject of `game.matches` and `game.ratings`.
+
+### Added
+
+- Online chess (`docs/chess-protocol.md`), on the WebSocket of the duels
+  (`/v1/game/ws`): matchmaking per clock (ranked between accounts, casual
+  between guests), private rooms, server clocks with increment, draw
+  offers, resignation, 60 s to come back after a disconnection. The server
+  checks every move with its own move generator. One Glicko-2 rating for
+  every clock, `chess` in `GET /v1/game/leaderboard?subject=chess` and
+  `GET /v1/game/me`. A finished game earns the XP of a duel; no brains, no
+  seasons.
+- `GET /v1/game/admin/stats` counts the chess games: `chess` in
+  `live.matches` and in each day of `daily`.
+
 ## [0.18.0] - 2026-12-31
 
 ### Added
@@ -788,7 +809,8 @@ archive's `sql/`), `pg_hba.conf` and `/etc/pulsars-api/migrate.env`, then
 - `GET /healthz` answers 503 (`down`) until Laravel's JWKS has been loaded
   once.
 
-[Unreleased]: https://github.com/Pulsars-science/pulsars-api/compare/v0.18.0...HEAD
+[Unreleased]: https://github.com/Pulsars-science/pulsars-api/compare/v0.19.0...HEAD
+[0.19.0]: https://github.com/Pulsars-science/pulsars-api/compare/v0.18.0...v0.19.0
 [0.18.0]: https://github.com/Pulsars-science/pulsars-api/compare/v0.17.0...v0.18.0
 [0.17.0]: https://github.com/Pulsars-science/pulsars-api/compare/v0.16.0...v0.17.0
 [0.16.0]: https://github.com/Pulsars-science/pulsars-api/compare/v0.15.0...v0.16.0

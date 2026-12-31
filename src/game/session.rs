@@ -21,10 +21,11 @@ use fred::types::{Expiration, SetOptions};
 use tokio::sync::{Notify, mpsc, oneshot};
 use tokio::time::Instant;
 
+use super::chess::game::Action;
 use super::hub::{Command, Connected, HubCmd, Login};
 use super::protocol::{self, ClientMsg, ErrorCode, ServerMsg, close};
 use super::rules::QueueKey;
-use super::{Game, Outbox, Outgoing, Player, glicko, store};
+use super::{Game, Outbox, Outgoing, Player, chess, glicko, store};
 use crate::auth::{self, Failure};
 use crate::flash::Lang;
 use crate::state::AppState;
@@ -363,7 +364,7 @@ async fn handle(
                 subject: frame.subject,
                 rules: frame.rules,
             };
-            let rating = my_rating(state, player, key).await;
+            let rating = my_rating(state, player, key.subject.key()).await;
             let ghost_available = match store::ghost_exists(&state.db, key, player.user_id()).await
             {
                 Ok(exists) => exists,
@@ -384,7 +385,7 @@ async fn handle(
                 subject: frame.subject,
                 rules: frame.rules,
             };
-            let rating = my_rating(state, player, key).await;
+            let rating = my_rating(state, player, key.subject.key()).await;
             match store::pick_ghost(&state.db, key, player.user_id(), rating.rating).await {
                 Ok(Some(ghost)) => Command::GhostStart { key, ghost },
                 Ok(None) => {
@@ -408,31 +409,63 @@ async fn handle(
                 rules: frame.rules,
             },
         },
-        ClientMsg::RoomJoin(frame) => {
-            if frame.code.len() > 16 {
-                return Some(ServerMsg::error(
-                    ErrorCode::RoomNotFound,
-                    "No room has this code.",
-                ));
-            }
-            Command::RoomJoin { code: frame.code }
+        ClientMsg::RoomJoin(frame) | ClientMsg::ChessRoomJoin(frame) if frame.code.len() > 16 => {
+            return Some(ServerMsg::error(
+                ErrorCode::RoomNotFound,
+                "No room has this code.",
+            ));
         }
+        ClientMsg::RoomJoin(frame) => Command::RoomJoin { code: frame.code },
         ClientMsg::RoomLeave => Command::RoomLeave,
         ClientMsg::RoomStart => Command::RoomStart,
         ClientMsg::Answer(frame) => Command::Answer(frame),
         ClientMsg::MatchLeave(frame) => Command::MatchLeave(frame),
+        ClientMsg::ChessQueueJoin(frame) => Command::ChessQueueJoin {
+            clock: frame.clock,
+            rating: my_rating(state, player, chess::SUBJECT).await.rating,
+        },
+        ClientMsg::ChessQueueLeave => Command::ChessQueueLeave,
+        ClientMsg::ChessRoomCreate(frame) => Command::ChessRoomCreate {
+            clock: frame.clock,
+            color: frame.color,
+        },
+        ClientMsg::ChessRoomJoin(frame) => Command::ChessRoomJoin { code: frame.code },
+        ClientMsg::ChessRoomLeave => Command::ChessRoomLeave,
+        ClientMsg::ChessMove(frame) => Command::ChessAct {
+            game_id: frame.game_id,
+            action: Action::Move {
+                ply: frame.ply,
+                uci: frame.uci,
+            },
+        },
+        ClientMsg::ChessResign(frame) => Command::ChessAct {
+            game_id: frame.game_id,
+            action: Action::Resign,
+        },
+        ClientMsg::ChessDrawOffer(frame) => Command::ChessAct {
+            game_id: frame.game_id,
+            action: Action::OfferDraw,
+        },
+        ClientMsg::ChessDrawAccept(frame) => Command::ChessAct {
+            game_id: frame.game_id,
+            action: Action::AcceptDraw,
+        },
+        ClientMsg::ChessDrawDecline(frame) => Command::ChessAct {
+            game_id: frame.game_id,
+            action: Action::DeclineDraw,
+        },
     };
     let _ = game.hub().send(HubCmd::Client { session, command }).await;
     None
 }
 
-/// The player's rating for the key's subject; the default for guests, new
+/// The player's rating for a subject (`chess` included); the default for guests, new
 /// players, or when the database cannot answer.
-async fn my_rating(state: &AppState, player: &Player, key: QueueKey) -> glicko::Rating {
+async fn my_rating(state: &AppState, player: &Player, subject: &str) -> glicko::Rating {
     let Some(user_id) = player.user_id() else {
         return glicko::DEFAULT;
     };
-    match store::rating(&state.db, user_id, key.subject).await {
+    match store::rating(&state.db, user_id, subject).await {
         Ok(rating) => rating.unwrap_or(glicko::DEFAULT),
         Err(error) => {
             tracing::warn!(error = %error, "cannot read a rating, using the default");

@@ -15,6 +15,8 @@
 //! instances closing the same month: the second one waits, then finds the
 //! row and does nothing. [`run_closer`] checks at startup and every
 //! 10 minutes; "now" is a parameter of [`close_due`] so tests choose it.
+//!
+//! Chess has no seasons: its ratings neither decay nor earn brains.
 
 use std::time::Duration;
 

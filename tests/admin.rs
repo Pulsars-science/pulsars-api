@@ -443,7 +443,7 @@ async fn admin_stats_count_live_and_finished_matches() {
     assert_eq!(
         default["live"],
         json!({"sessions": 0, "guests": 0, "queued": 0, "rooms_open": 0,
-               "matches": {"duel": 0, "room": 0, "ghost": 0}, "players_in_matches": 0})
+               "matches": {"duel": 0, "room": 0, "ghost": 0, "chess": 0}, "players_in_matches": 0})
     );
     assert!(default["generated_at"].as_str().unwrap().ends_with('Z'));
     assert_eq!(default["today"]["by_hour"].as_array().unwrap().len(), 24);
@@ -454,7 +454,7 @@ async fn admin_stats_count_live_and_finished_matches() {
     assert_eq!(daily[0]["date"], first.format("%Y-%m-%d").to_string());
     for entry in daily {
         let fields: Vec<&String> = entry.as_object().unwrap().keys().collect();
-        assert_eq!(fields.len(), 9, "{entry}");
+        assert_eq!(fields.len(), 10, "{entry}");
     }
     let subjects: Vec<&str> = default["subjects"]
         .as_array()
@@ -592,7 +592,7 @@ async fn admin_stats_count_live_and_finished_matches() {
     assert_eq!(
         during["live"],
         json!({"sessions": 4, "guests": 2, "queued": 1, "rooms_open": 1,
-               "matches": {"duel": 1, "room": 0, "ghost": 0}, "players_in_matches": 2}),
+               "matches": {"duel": 1, "room": 0, "ghost": 0, "chess": 0}, "players_in_matches": 2}),
         "{during}"
     );
     let (old, now) = (day(&before, &today_key), day(&during, &today_key));
@@ -619,7 +619,7 @@ async fn admin_stats_count_live_and_finished_matches() {
     assert_eq!(by_hour, n(&during["today"]["matches_started"]));
     assert_eq!(
         n(&during["today"]["matches_started"]),
-        n(&now["duel"]) + n(&now["room"]) + n(&now["ghost"])
+        n(&now["duel"]) + n(&now["room"]) + n(&now["ghost"]) + n(&now["chess"])
     );
 
     // --- `a` wins, slowly enough to stay ranked ------------------------

@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Pulsars API
-  version: 0.18.0
+  version: 0.19.0
   summary: The back end of pulsars.science and its game server.
   description: |
     The API of https://pulsars.science. It owns the database and serves
@@ -102,9 +102,9 @@ tags:
     description: Reports (with their captcha), suggestions, proposed resources, the donations goal.
   - name: game
     description: |
-      Flash duels (`docs/game-protocol.md`). Matches themselves run over the
-      WebSocket `GET /v1/game/ws` (protocol §3), which is not described
-      here.
+      Flash duels (`docs/game-protocol.md`) and online chess
+      (`docs/chess-protocol.md`). Matches themselves run over the WebSocket
+      `GET /v1/game/ws` (protocol §3), which is not described here.
   - name: certifications
     description: |
       Certifications, the member's standing on them, and the signed
@@ -1391,7 +1391,7 @@ paths:
       parameters:
         - name: subject
           in: query
-          schema: { $ref: '#/components/schemas/GameSubject' }
+          schema: { $ref: '#/components/schemas/GameRatingSubject' }
           description: Absent → `all`.
         - name: limit
           in: query
@@ -1408,7 +1408,7 @@ paths:
                 type: object
                 required: [subject, data]
                 properties:
-                  subject: { $ref: '#/components/schemas/GameSubject' }
+                  subject: { $ref: '#/components/schemas/GameRatingSubject' }
                   data:
                     type: array
                     items: { $ref: '#/components/schemas/GameLeader' }
@@ -1529,7 +1529,7 @@ paths:
                   guests: 4
                   queued: 2
                   rooms_open: 1
-                  matches: { duel: 3, room: 1, ghost: 2 }
+                  matches: { duel: 3, room: 1, ghost: 2, chess: 0 }
                   players_in_matches: 9
                 today:
                   matches_started: 41
@@ -1537,9 +1537,9 @@ paths:
                   accounts: 17
                   guests: 6
                 daily:
-                  - { date: '2026-10-16', duel: 30, room: 4, ghost: 6, ranked: 25, void: 2,
+                  - { date: '2026-10-16', duel: 30, room: 4, ghost: 6, chess: 0, ranked: 25, void: 2,
                       forfeit: 3, accounts: 21, guests: 9 }
-                  - { date: '2026-10-17', duel: 31, room: 4, ghost: 6, ranked: 26, void: 1,
+                  - { date: '2026-10-17', duel: 31, room: 4, ghost: 6, chess: 0, ranked: 26, void: 1,
                       forfeit: 2, accounts: 17, guests: 6 }
                 subjects:
                   - { subject: maths, matches: 120 }
@@ -3643,7 +3643,7 @@ paths:
         - $ref: '#/components/parameters/SessionToken'
         - name: subject
           in: query
-          schema: { $ref: '#/components/schemas/GameSubject' }
+          schema: { $ref: '#/components/schemas/GameRatingSubject' }
           description: Absent → `all`.
         - name: limit
           in: query
@@ -3657,7 +3657,7 @@ paths:
                 type: object
                 required: [subject, data]
                 properties:
-                  subject: { $ref: '#/components/schemas/GameSubject' }
+                  subject: { $ref: '#/components/schemas/GameRatingSubject' }
                   data:
                     type: array
                     items: { $ref: '#/components/schemas/GameLeader' }
@@ -7475,6 +7475,19 @@ components:
       type: string
       enum: [maths, physics, chemistry, computer-science, all]
 
+    GameRatingSubject:
+      type: string
+      description: What a rating is for, a subject of the duels or `chess`.
+      enum: [maths, physics, chemistry, computer-science, all, chess]
+
+    ChessClock:
+      type: object
+      description: The clock of a chess game, in seconds (`chess-protocol.md` §1).
+      required: [initial, increment]
+      properties:
+        initial: { type: integer, enum: [60, 180, 300, 600, 900, 1800] }
+        increment: { type: integer, enum: [0, 2, 3, 5, 10] }
+
     GameRules:
       type: object
       description: Exactly one of `duration` and `target` is set.
@@ -7503,7 +7516,7 @@ components:
       type: object
       required: [subject, rating, provisional, games, wins, losses, draws, rank]
       properties:
-        subject: { $ref: '#/components/schemas/GameSubject' }
+        subject: { $ref: '#/components/schemas/GameRatingSubject' }
         rating: { type: integer }
         provisional: { type: boolean }
         games: { type: integer }
@@ -7518,10 +7531,14 @@ components:
                  rating_before, rating_after, opponents]
       properties:
         match_id: { type: string, format: uuid }
-        mode: { type: string, enum: [duel, room, ghost] }
+        mode: { type: string, enum: [duel, room, ghost, chess] }
         ranked: { type: boolean }
-        subject: { $ref: '#/components/schemas/GameSubject' }
-        rules: { $ref: '#/components/schemas/GameRules' }
+        subject: { $ref: '#/components/schemas/GameRatingSubject' }
+        rules:
+          description: The clock for `chess`, else the rules of the duel.
+          oneOf:
+            - $ref: '#/components/schemas/GameRules'
+            - $ref: '#/components/schemas/ChessClock'
         ended_at: { type: string, format: date-time }
         end_reason: { type: string, enum: [completed, timeout, forfeit, void] }
         outcome: { type: string, enum: [win, loss, draw, forfeit] }
@@ -7550,11 +7567,12 @@ components:
             matches:
               type: object
               description: Matches running now, by mode.
-              required: [duel, room, ghost]
+              required: [duel, room, ghost, chess]
               properties:
                 duel: { type: integer, minimum: 0 }
                 room: { type: integer, minimum: 0 }
                 ghost: { type: integer, minimum: 0 }
+                chess: { type: integer, minimum: 0 }
             players_in_matches: { type: integer, minimum: 0, description: Live players still seated in a running match. }
         today:
           type: object
@@ -7631,12 +7649,13 @@ components:
     GameAdminDay:
       type: object
       description: Matches started on a UTC day.
-      required: [date, duel, room, ghost, ranked, void, forfeit, accounts, guests]
+      required: [date, duel, room, ghost, chess, ranked, void, forfeit, accounts, guests]
       properties:
         date: { type: string, format: date }
         duel: { type: integer, minimum: 0 }
         room: { type: integer, minimum: 0 }
         ghost: { type: integer, minimum: 0 }
+        chess: { type: integer, minimum: 0 }
         ranked: { type: integer, minimum: 0, description: Still ranked at the end (or running ranked). }
         void: { type: integer, minimum: 0 }
         forfeit: { type: integer, minimum: 0 }

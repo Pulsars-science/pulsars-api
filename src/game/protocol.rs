@@ -4,8 +4,11 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::chess::TimeControl;
+use super::chess::board::Color;
 use super::ranking::Outcome;
 use super::rules::{Mode, Rules, SubjectKey};
+use super::store::RatingChange;
 
 /// Close codes (`game-protocol.md` §3.1, `auth-jwt.md` §5).
 pub mod close {
@@ -38,6 +41,8 @@ pub enum ErrorCode {
     RoomStarted,
     NoGhost,
     AlreadyPlaying,
+    /// Chess: not legal, a stale `ply`, or not the sender's turn.
+    IllegalMove,
 }
 
 /// The `auth` frame.
@@ -76,6 +81,43 @@ pub struct MatchFrame {
     pub match_id: String,
 }
 
+/// `chess.queue.join`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct ChessClockFrame {
+    pub clock: TimeControl,
+}
+
+/// The color the creator of a chess room plays.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ColorChoice {
+    White,
+    Black,
+    Random,
+}
+
+/// `chess.room.create`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct ChessRoomFrame {
+    pub clock: TimeControl,
+    pub color: ColorChoice,
+}
+
+/// `chess.move`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct ChessMoveFrame {
+    pub game_id: String,
+    pub ply: usize,
+    #[serde(rename = "move")]
+    pub uci: String,
+}
+
+/// `chess.resign` and the draw messages.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct ChessGameFrame {
+    pub game_id: String,
+}
+
 /// A frame from the client.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClientMsg {
@@ -89,6 +131,16 @@ pub enum ClientMsg {
     RoomStart,
     Answer(AnswerFrame),
     MatchLeave(MatchFrame),
+    ChessQueueJoin(ChessClockFrame),
+    ChessQueueLeave,
+    ChessRoomCreate(ChessRoomFrame),
+    ChessRoomJoin(CodeFrame),
+    ChessRoomLeave,
+    ChessMove(ChessMoveFrame),
+    ChessResign(ChessGameFrame),
+    ChessDrawOffer(ChessGameFrame),
+    ChessDrawAccept(ChessGameFrame),
+    ChessDrawDecline(ChessGameFrame),
     Ping,
 }
 
@@ -152,6 +204,16 @@ pub fn parse(text: &str) -> Result<ClientMsg, ParseError> {
             ClientMsg::Answer(frame)
         }
         "match.leave" => ClientMsg::MatchLeave(fields("match.leave", value)?),
+        "chess.queue.join" => ClientMsg::ChessQueueJoin(fields("chess.queue.join", value)?),
+        "chess.queue.leave" => ClientMsg::ChessQueueLeave,
+        "chess.room.create" => ClientMsg::ChessRoomCreate(fields("chess.room.create", value)?),
+        "chess.room.join" => ClientMsg::ChessRoomJoin(fields("chess.room.join", value)?),
+        "chess.room.leave" => ClientMsg::ChessRoomLeave,
+        "chess.move" => ClientMsg::ChessMove(fields("chess.move", value)?),
+        "chess.resign" => ClientMsg::ChessResign(fields("chess.resign", value)?),
+        "chess.draw.offer" => ClientMsg::ChessDrawOffer(fields("chess.draw.offer", value)?),
+        "chess.draw.accept" => ClientMsg::ChessDrawAccept(fields("chess.draw.accept", value)?),
+        "chess.draw.decline" => ClientMsg::ChessDrawDecline(fields("chess.draw.decline", value)?),
         "ping" => ClientMsg::Ping,
         _ => return Err(ParseError::UnknownType(kind)),
     })
@@ -255,6 +317,86 @@ pub struct MatchEnd {
     pub results: Vec<SeatResult>,
 }
 
+/// `chess.game.start.white` and `.black`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ChessPlayer {
+    pub name: String,
+    pub user_id: Option<String>,
+    pub guest: bool,
+    /// Ranked games only.
+    pub rating: Option<i32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ChessStart {
+    pub game_id: String,
+    pub ranked: bool,
+    pub clock: TimeControl,
+    /// The receiver's.
+    pub color: Color,
+    pub white: ChessPlayer,
+    pub black: ChessPlayer,
+    pub fen: String,
+    pub moves: Vec<String>,
+    pub ply: usize,
+    pub white_ms: i64,
+    pub black_ms: i64,
+    pub draw_offer: Option<Color>,
+    pub server_time: i64,
+    pub resumed: bool,
+}
+
+/// `chess.game.end.reason`, and `game.chess_games.reason`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ChessReason {
+    Checkmate,
+    Resign,
+    Timeout,
+    Stalemate,
+    Repetition,
+    FiftyMoves,
+    Insufficient,
+    Agreement,
+    Abandon,
+    Aborted,
+}
+
+impl ChessReason {
+    pub fn key(self) -> &'static str {
+        match self {
+            ChessReason::Checkmate => "checkmate",
+            ChessReason::Resign => "resign",
+            ChessReason::Timeout => "timeout",
+            ChessReason::Stalemate => "stalemate",
+            ChessReason::Repetition => "repetition",
+            ChessReason::FiftyMoves => "fifty-moves",
+            ChessReason::Insufficient => "insufficient",
+            ChessReason::Agreement => "agreement",
+            ChessReason::Abandon => "abandon",
+            ChessReason::Aborted => "aborted",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ChessRatings {
+    pub white: RatingChange,
+    pub black: RatingChange,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ChessEnd {
+    pub game_id: String,
+    /// `white`, `black` or `draw`; null for an aborted game.
+    pub result: Option<&'static str>,
+    pub reason: ChessReason,
+    pub ranked: bool,
+    pub white_ms: i64,
+    pub black_ms: i64,
+    pub ratings: Option<ChessRatings>,
+}
+
 /// A frame to the client.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "type")]
@@ -319,6 +461,49 @@ pub enum ServerMsg {
     PlayerReconnected { match_id: String, seat: usize },
     #[serde(rename = "match.end")]
     MatchEnd(MatchEnd),
+    #[serde(rename = "chess.queue.joined")]
+    ChessQueueJoined { clock: TimeControl, ranked: bool },
+    #[serde(rename = "chess.queue.waiting")]
+    ChessQueueWaiting { seconds: u64 },
+    #[serde(rename = "chess.queue.left")]
+    ChessQueueLeft,
+    #[serde(rename = "chess.room.state")]
+    ChessRoomState {
+        code: String,
+        clock: TimeControl,
+        color: ColorChoice,
+    },
+    #[serde(rename = "chess.room.closed")]
+    ChessRoomClosed { reason: &'static str },
+    #[serde(rename = "chess.game.start")]
+    ChessGameStart(ChessStart),
+    #[serde(rename = "chess.moved")]
+    ChessMoved {
+        game_id: String,
+        ply: usize,
+        #[serde(rename = "move")]
+        mv: String,
+        san: String,
+        fen: String,
+        white_ms: i64,
+        black_ms: i64,
+        server_time: i64,
+    },
+    #[serde(rename = "chess.draw.offered")]
+    ChessDrawOffered { game_id: String, by: Color },
+    #[serde(rename = "chess.draw.declined")]
+    ChessDrawDeclined { game_id: String },
+    #[serde(rename = "chess.game.end")]
+    ChessGameEnd(ChessEnd),
+    /// The duels' `player.disconnected`, with the fields of a chess game.
+    #[serde(rename = "player.disconnected")]
+    ChessPlayerDisconnected {
+        game_id: String,
+        color: Color,
+        grace_until: i64,
+    },
+    #[serde(rename = "player.reconnected")]
+    ChessPlayerReconnected { game_id: String, color: Color },
     #[serde(rename = "pong")]
     Pong { server_time: i64 },
 }
@@ -398,6 +583,64 @@ mod tests {
             ),
             Err(ParseError::Invalid { .. })
         ));
+    }
+
+    #[test]
+    fn chess_messages() {
+        assert_eq!(
+            parse(r#"{"type":"chess.move","game_id":"g","ply":4,"move":"e7e8q"}"#),
+            Ok(ClientMsg::ChessMove(ChessMoveFrame {
+                game_id: "g".to_owned(),
+                ply: 4,
+                uci: "e7e8q".to_owned(),
+            }))
+        );
+        for bad in [
+            r#"{"type":"chess.queue.join","clock":{"initial":61,"increment":0}}"#,
+            r#"{"type":"chess.room.create","clock":{"initial":60,"increment":0},"color":"red"}"#,
+            r#"{"type":"chess.move","game_id":"g","ply":-1,"move":"e2e4"}"#,
+        ] {
+            assert!(
+                matches!(parse(bad), Err(ParseError::Invalid { .. })),
+                "{bad}"
+            );
+        }
+
+        let end = ServerMsg::ChessGameEnd(ChessEnd {
+            game_id: "g".to_owned(),
+            result: Some("draw"),
+            reason: ChessReason::FiftyMoves,
+            ranked: true,
+            white_ms: 1,
+            black_ms: 2,
+            ratings: Some(ChessRatings {
+                white: RatingChange {
+                    before: 1500,
+                    after: 1501,
+                },
+                black: RatingChange {
+                    before: 1502,
+                    after: 1501,
+                },
+            }),
+        });
+        assert_eq!(
+            serde_json::to_value(&end).unwrap_or_default(),
+            json!({"type": "chess.game.end", "game_id": "g", "result": "draw",
+                   "reason": "fifty-moves", "ranked": true, "white_ms": 1, "black_ms": 2,
+                   "ratings": {"white": {"before": 1500, "after": 1501},
+                               "black": {"before": 1502, "after": 1501}}})
+        );
+        let gone = ServerMsg::ChessPlayerDisconnected {
+            game_id: "g".to_owned(),
+            color: Color::Black,
+            grace_until: 5,
+        };
+        assert_eq!(
+            serde_json::to_value(&gone).unwrap_or_default(),
+            json!({"type": "player.disconnected", "game_id": "g", "color": "black",
+                   "grace_until": 5})
+        );
     }
 
     #[test]

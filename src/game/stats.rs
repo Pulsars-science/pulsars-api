@@ -62,6 +62,7 @@ pub struct ModeCounts {
     pub duel: u64,
     pub room: u64,
     pub ghost: u64,
+    pub chess: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -80,6 +81,7 @@ pub struct Day {
     pub duel: i64,
     pub room: i64,
     pub ghost: i64,
+    pub chess: i64,
     pub ranked: i64,
     pub void: i64,
     pub forfeit: i64,
@@ -228,6 +230,7 @@ pub struct DayRow {
     pub duel: i64,
     pub room: i64,
     pub ghost: i64,
+    pub chess: i64,
     pub ranked: i64,
     pub void: i64,
     pub forfeit: i64,
@@ -303,6 +306,7 @@ async fn read(
                 count(*) FILTER (WHERE mode = 'duel') AS duel,
                 count(*) FILTER (WHERE mode = 'room') AS room,
                 count(*) FILTER (WHERE mode = 'ghost') AS ghost,
+                count(*) FILTER (WHERE mode = 'chess') AS chess,
                 count(*) FILTER (WHERE ranked) AS ranked,
                 count(*) FILTER (WHERE end_reason = 'void') AS void,
                 count(*) FILTER (WHERE end_reason = 'forfeit') AS forfeit
@@ -367,9 +371,11 @@ async fn read(
     .fetch_all(&mut **tx)
     .await?;
 
+    // The rules and the quality are the duels': chess has clocks and moves,
+    // no answers.
     let rules: Vec<(Json<Value>, i64)> = sqlx::query_as(
         "SELECT rules, count(*) FROM game.matches
-          WHERE started_at >= $1 AND started_at < $2
+          WHERE started_at >= $1 AND started_at < $2 AND mode <> 'chess'
           GROUP BY 1",
     )
     .bind(start)
@@ -381,14 +387,14 @@ async fn read(
     let quality: QualityRow = sqlx::query_as(
         "SELECT (SELECT avg(greatest(extract(epoch FROM ended_at - started_at), 0))::float8
                    FROM game.matches
-                  WHERE started_at >= $1 AND started_at < $2
+                  WHERE started_at >= $1 AND started_at < $2 AND mode <> 'chess'
                     AND end_reason IS NOT NULL AND end_reason <> 'void') AS avg_match_seconds,
                 avg(p.answered)::float8 AS avg_answers,
                 sum(p.correct)::bigint AS correct,
                 sum(p.answered)::bigint AS answered
            FROM game.matches m
            JOIN game.match_players p ON p.match_id = m.id
-          WHERE m.started_at >= $1 AND m.started_at < $2
+          WHERE m.started_at >= $1 AND m.started_at < $2 AND m.mode <> 'chess'
             AND m.end_reason IS NOT NULL AND m.end_reason <> 'void'
             AND p.ghost_of IS NULL",
     )
@@ -455,6 +461,7 @@ pub fn assemble(
             Mode::Duel => modes.duel += 1,
             Mode::Room => modes.room += 1,
             Mode::Ghost => modes.ghost += 1,
+            Mode::Chess => modes.chess += 1,
         }
     }
 
@@ -483,6 +490,7 @@ pub fn assemble(
                 duel: row.duel,
                 room: row.room,
                 ghost: row.ghost,
+                chess: row.chess,
                 ranked: row.ranked,
                 void: row.void,
                 forfeit: row.forfeit,
@@ -564,7 +572,8 @@ pub fn assemble(
 }
 
 /// Every subject key with its count (0 when absent), largest first; equal
-/// counts keep the order of [`SUBJECT_KEYS`]. Unknown keys are dropped.
+/// counts keep the order of [`SUBJECT_KEYS`]. Other keys are dropped, chess
+/// too: its matches have their own count, by mode.
 fn per_subject(rows: &[(String, i64)]) -> Vec<(&'static str, i64)> {
     let mut out: Vec<(&'static str, i64)> = SUBJECT_KEYS
         .iter()
@@ -663,6 +672,7 @@ mod tests {
                     duel: 3,
                     room: 1,
                     ghost: 2,
+                    chess: 5,
                     ranked: 2,
                     void: 1,
                     forfeit: 1,
@@ -714,6 +724,7 @@ mod tests {
                 duel: 3,
                 room: 1,
                 ghost: 2,
+                chess: 5,
                 ranked: 2,
                 void: 1,
                 forfeit: 1,
@@ -753,12 +764,13 @@ mod tests {
                 live_match(Mode::Room, at(2026, 10, 17, 13, 30), &[7, 9], 3),
                 // Started yesterday: live now, not today.
                 live_match(Mode::Ghost, at(2026, 10, 16, 23, 59), &[10], 0),
+                live_match(Mode::Chess, at(2026, 10, 16, 23, 58), &[11, 12], 0),
             ],
         };
         let live = LiveToday::of(&snapshot, &period);
         assert_eq!(live.accounts, vec![7, 8, 7, 9]);
         assert_eq!(live.guests, 5);
-        assert_eq!(live.match_ids.len(), 4);
+        assert_eq!(live.match_ids.len(), 5);
 
         let recorded = Recorded {
             players: vec![DayPlayersRow {
@@ -775,7 +787,7 @@ mod tests {
             serde_json::to_value(&stats.live).unwrap_or_default(),
             json!({
                 "sessions": 12, "guests": 4, "queued": 2, "rooms_open": 1,
-                "matches": {"duel": 2, "room": 1, "ghost": 1},
+                "matches": {"duel": 2, "room": 1, "ghost": 1, "chess": 1},
                 "players_in_matches": 9,
             })
         );
