@@ -82,7 +82,7 @@ pub struct BrainMovement {
     pub id: i64,
     pub date: String,
     /// `lecon`, `partie`, `victoire`, `saison`, `casino`, `langue`,
-    /// `ajustement`: the front ends name them.
+    /// `ajustement`, `connexion`, `don`: the front ends name them.
     pub reason: String,
     pub amount: i32,
     /// The lesson's title in `lang`, while the lesson exists.
@@ -90,6 +90,9 @@ pub struct BrainMovement {
     pub season: Option<String>,
     pub subject: Option<String>,
     pub rank: Option<i64>,
+    /// For a `don`: the member who received it (a negative amount) or who
+    /// gave it (a positive one), as named when it was given.
+    pub pseudo: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -233,6 +236,7 @@ async fn movements_of(
             season: detail(&m, "season").and_then(|v| v.as_str().map(str::to_owned)),
             subject: detail(&m, "subject").and_then(|v| v.as_str().map(str::to_owned)),
             rank: detail(&m, "rank").and_then(|v| v.as_i64()),
+            pseudo: detail(&m, "pseudo").and_then(|v| v.as_str().map(str::to_owned)),
             id: m.id,
             date: timestamp(m.created_at),
             reason: m.reason,

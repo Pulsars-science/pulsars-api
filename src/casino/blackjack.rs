@@ -3,7 +3,8 @@
 //! Several tables (`TABLES`), each with its bet limits and its number of
 //! decks, shuffled for each hand. The player may hit, stand, or double
 //! on the first two cards (the stake doubles, one card more, then the
-//! dealer plays). No split, no insurance. The dealer draws to 16 and stands
+//! dealer plays). At the tables (`salle`), two first cards of the same
+//! value may be split into two hands. No insurance. The dealer draws to 16 and stands
 //! on every 17, soft ones included. A natural blackjack pays 3 to 2
 //! (rounded down), a win 1 to 1, a tie gives the stake back.
 
@@ -60,6 +61,9 @@ pub enum Action {
     Hit,
     Stand,
     Double,
+    /// Two first cards of the same value become two hands, each with the
+    /// bet (`salle` only: `Hand` has one hand).
+    Split,
 }
 
 /// How a hand ended.
@@ -115,6 +119,11 @@ pub fn total(cards: &[Card]) -> (u32, bool) {
     } else {
         (sum, false)
     }
+}
+
+/// Whether two cards may be split: the same value (a ten and a king do).
+pub fn same_value(a: Card, b: Card) -> bool {
+    (a % 13).min(9) == (b % 13).min(9)
 }
 
 /// Two cards making 21.
@@ -202,6 +211,7 @@ impl Hand {
                     self.dealer_plays()
                 }
             }
+            Action::Split => false,
         }
     }
 
@@ -271,6 +281,10 @@ mod tests {
         assert_eq!(total(&[c(13), c(12)]), (20, false));
         assert!(is_blackjack(&[c(1), c(11)]));
         assert!(!is_blackjack(&[c(7), c(7), c(7)]));
+        assert!(same_value(c(8), c(8) + 13));
+        assert!(same_value(c(10), c(13)));
+        assert!(!same_value(c(1), c(11)));
+        assert!(!same_value(c(9), c(10)));
     }
 
     #[test]

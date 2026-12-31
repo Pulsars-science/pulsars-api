@@ -309,6 +309,8 @@ fn the_router_and_the_contract_list_the_same_routes() {
         "/v1/casino/blackjack/tables/{id}/bet",
         "/v1/casino/blackjack/tables/{id}/leave",
         "/v1/casino/roulette",
+        "/v1/casino/roulette/table",
+        "/v1/casino/roulette/table/bets",
         "/v1/esgi/admin/courses",
         "/v1/esgi/admin/courses/{slug}",
         "/v1/esgi/courses/{slug}",

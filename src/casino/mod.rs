@@ -8,6 +8,7 @@
 pub mod blackjack;
 pub mod roulette;
 pub mod salle;
+pub mod tapis;
 
 /// A uniform integer in `0..n`, from the operating system's generator.
 /// Rejection sampling, so that no value is favoured. `None` if the
