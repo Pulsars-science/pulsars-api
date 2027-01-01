@@ -181,7 +181,7 @@ pub async fn me(
     let recent = store::recent(&state.db, user_id).await?;
     let brains = members::brains(&state.db, user_id).await?;
     let body = MyGame {
-        brains: i64::from(brains),
+        brains,
         ratings: ratings
             .into_iter()
             .map(|r| MyRating {

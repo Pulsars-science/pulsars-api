@@ -176,11 +176,8 @@ pub async fn movement(
     key: &str,
     details: serde_json::Value,
 ) -> Result<(), sqlx::Error> {
-    let Ok(amount) = i32::try_from(amount) else {
-        return Ok(());
-    };
     let mut conn = db.acquire().await?;
-    brains::credit(
+    brains::record(
         &mut conn,
         user_id,
         amount,
@@ -212,7 +209,7 @@ impl Salle {
                         "UPDATE game.casino_blackjack SET outcome = 'refund', payout = $2, ended_at = now() WHERE id = $1",
                     )
                     .bind(id)
-                    .bind(i32::try_from(stake).unwrap_or(i32::MAX))
+                    .bind(stake)
                     .execute(db)
                     .await?;
                 }
@@ -842,7 +839,7 @@ async fn write_settled(db: &PgPool, settled: Vec<Settled>) {
             .bind(s.row)
             .bind(sqlx::types::Json(&s.state))
             .bind(outcome_code(s.outcome))
-            .bind(i32::try_from(s.payout).unwrap_or(i32::MAX))
+            .bind(s.payout)
             .execute(db)
             .await?;
             movement(

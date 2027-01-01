@@ -19,7 +19,7 @@ pub struct Member {
     pub xp_total: i32,
     pub xp_level: i32,
     /// Brains balance, shown to the member themselves only.
-    pub brains: i32,
+    pub brains: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, sqlx::FromRow)]
@@ -63,8 +63,8 @@ pub async fn roles(pool: &PgPool, id: i64) -> Result<Vec<MemberRole>, sqlx::Erro
 
 /// The brains balance of `user_id` (`brains.md` §4): 0 for an account
 /// without movements, or one that no longer exists.
-pub async fn brains(pool: &PgPool, user_id: i64) -> Result<i32, sqlx::Error> {
-    let balance: Option<i32> =
+pub async fn brains(pool: &PgPool, user_id: i64) -> Result<i64, sqlx::Error> {
+    let balance: Option<i64> =
         sqlx::query_scalar("SELECT balance FROM site.member_brains WHERE user_id = $1")
             .bind(user_id)
             .fetch_optional(pool)
@@ -85,7 +85,7 @@ pub struct Profile {
     pub class: Option<String>,
     /// Whether the member shows their brains balance (`cerveaux_publics`).
     pub brains_public: bool,
-    pub brains: i32,
+    pub brains: i64,
     /// Forum posts not deleted (Eloquent's soft deletes).
     pub question_count: i64,
     pub answer_count: i64,

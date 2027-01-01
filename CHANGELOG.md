@@ -6,6 +6,22 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Upgrading
+
+- Run `pulsars-api migrate`, then restart the service at once: brains amounts
+  become `bigint` (`site.cerveaux_mouvements.montant`, the blackjack `bet` and
+  `payout`, `site.member_brains.balance`). 0.19.1 and older cannot read the
+  balance after it, so rolling back the binary needs the view back in `int`.
+
+### Changed
+
+- Casino: stakes up to 1 000 000 000 000 at the blackjack table without a
+  ceiling (25 000 000 before) and at the roulette (50 000 000 before).
+
+### Fixed
+
+- A casino winning over 2 147 483 647 brains was not credited.
+
 ## [0.19.1] - 2026-12-31
 
 ### Changed
