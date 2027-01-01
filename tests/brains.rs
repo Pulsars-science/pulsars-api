@@ -36,7 +36,7 @@ fn lesson(attempt: uuid::Uuid) -> Value {
     json!({"language": "zh", "level": "hsk-1", "attempt": attempt.to_string()})
 }
 
-async fn movements(env: &Env, user_id: i64) -> Vec<(String, String, i32, Value)> {
+async fn movements(env: &Env, user_id: i64) -> Vec<(String, String, i64, Value)> {
     sqlx::query_as(
         "SELECT raison::text, cle::text, montant, details::jsonb
            FROM site.cerveaux_mouvements WHERE user_id = $1 ORDER BY id",

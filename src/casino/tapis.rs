@@ -262,9 +262,6 @@ async fn settle(
         .iter()
         .fold(0i64, |sum, b| sum.saturating_add(b.amount));
     let won: i64 = bets.iter().map(|b| roulette::payout(b, number)).sum();
-    let (Ok(debit), Ok(credit)) = (i32::try_from(staked), i32::try_from(won)) else {
-        return Ok(None);
-    };
     let mut tx = db.begin().await?;
     let Some(balance) = brains::lock_balance(&mut tx, user_id).await? else {
         return Ok(None);
@@ -274,20 +271,20 @@ async fn settle(
     }
     let details = json!({"game": "roulette", "spin": round.to_string(), "number": number});
     let now = Utc::now();
-    brains::credit(
+    brains::record(
         &mut tx,
         user_id,
-        -debit,
+        -staked,
         "casino",
         &format!("roulette:{round}:mise"),
         details.clone(),
         now,
     )
     .await?;
-    brains::credit(
+    brains::record(
         &mut tx,
         user_id,
-        credit,
+        won,
         "casino",
         &format!("roulette:{round}:gain"),
         details,

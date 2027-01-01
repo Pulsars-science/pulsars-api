@@ -84,7 +84,7 @@ pub struct BrainMovement {
     /// `lecon`, `partie`, `victoire`, `saison`, `casino`, `langue`,
     /// `ajustement`, `connexion`, `don`: the front ends name them.
     pub reason: String,
-    pub amount: i32,
+    pub amount: i64,
     /// The lesson's title in `lang`, while the lesson exists.
     pub lesson_title: Option<String>,
     pub season: Option<String>,
@@ -180,7 +180,7 @@ pub async fn dashboard(
         in_progress: in_progress.into_iter().map(to_card).collect(),
         completed: completed.into_iter().map(to_card).collect(),
         brains: Brains {
-            balance: i64::from(balance),
+            balance,
             movements: movements_of(&state, movements, lang).await?,
         },
         suggestions: suggestions

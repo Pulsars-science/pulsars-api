@@ -60,8 +60,23 @@ pub async fn credit(
     details: Value,
     at: DateTime<Utc>,
 ) -> Result<i32, sqlx::Error> {
+    let written = record(conn, user_id, i64::from(amount), reason, key, details, at).await?;
+    Ok(if written { amount } else { 0 })
+}
+
+/// `credit` for amounts of any size (the casino's): whether the movement
+/// was written.
+pub async fn record(
+    conn: &mut PgConnection,
+    user_id: i64,
+    amount: i64,
+    reason: &str,
+    key: &str,
+    details: Value,
+    at: DateTime<Utc>,
+) -> Result<bool, sqlx::Error> {
     if amount == 0 {
-        return Ok(0);
+        return Ok(false);
     }
     let written = sqlx::query(
         "INSERT INTO site.cerveaux_mouvements (user_id, montant, raison, cle, details, created_at)
@@ -77,7 +92,7 @@ pub async fn credit(
     .execute(conn)
     .await?
     .rows_affected();
-    Ok(if written > 0 { amount } else { 0 })
+    Ok(written > 0)
 }
 
 /// A lesson completed. Nothing the second time, even after taking the
@@ -351,7 +366,7 @@ pub async fn credit_season(
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct Movement {
     pub id: i64,
-    pub amount: i32,
+    pub amount: i64,
     pub reason: String,
     pub details: Option<sqlx::types::Json<Value>>,
     pub created_at: DateTime<Utc>,

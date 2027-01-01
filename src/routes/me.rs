@@ -163,7 +163,7 @@ fn to_me(member: Member, roles: Vec<MemberRole>, storage_url: &str) -> Result<Me
             })
             .collect(),
         xp: Xp::new(member.xp_total, member.xp_level),
-        brains: i64::from(member.brains),
+        brains: member.brains,
         account: None,
     })
 }

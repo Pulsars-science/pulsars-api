@@ -56,7 +56,7 @@ async fn age(env: &Env, user_id: i64, days: i32) {
     .unwrap();
 }
 
-async fn movements(env: &Env, user_id: i64) -> Vec<(String, i32, Value)> {
+async fn movements(env: &Env, user_id: i64) -> Vec<(String, i64, Value)> {
     sqlx::query_as(
         "SELECT raison::text, montant, details::jsonb
            FROM site.cerveaux_mouvements WHERE user_id = $1 ORDER BY created_at, id",
@@ -114,8 +114,8 @@ async fn a_member_takes_one_day_per_day_they_come() {
     assert_eq!(
         rows,
         vec![
-            ("connexion".to_owned(), first as i32, json!({"day": 1})),
-            ("connexion".to_owned(), second as i32, json!({"day": 2})),
+            ("connexion".to_owned(), first as i64, json!({"day": 1})),
+            ("connexion".to_owned(), second as i64, json!({"day": 2})),
         ]
     );
     let (_, body) = Call::get("/v1/me/brains").member(&ada).send(&env.app).await;

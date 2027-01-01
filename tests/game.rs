@@ -783,7 +783,7 @@ async fn a_ranked_duel_updates_ratings_and_credits_the_players() {
         .collect();
     expected.sort();
     assert_eq!(results, expected);
-    let brains: Vec<(i64, String, i32)> = sqlx::query_as(
+    let brains: Vec<(i64, String, i64)> = sqlx::query_as(
         "SELECT user_id, cle::text, montant FROM site.cerveaux_mouvements
           WHERE user_id = ANY($1) ORDER BY user_id, montant",
     )

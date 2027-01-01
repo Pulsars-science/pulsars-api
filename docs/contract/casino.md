@@ -2,7 +2,9 @@
 
 Decided with the product owner on 2026-12-04. Roulette and blackjack, played
 with brains (`brains.md`), in the games front end (`/jeux/casino`). Roulette has
-no bet limit; each blackjack table has its own.
+no bet limit; each blackjack table has its own. Only a technical ceiling
+applies to both, 1 000 000 000 000 per request (`MAX_STAKE`), so that every
+winning stays a number JavaScript counts exactly.
 
 ## 1. Rules
 

@@ -155,7 +155,7 @@ async fn account(conn: &mut PgConnection, user_id: i64) {
 }
 
 /// The brain movements of `user_id`: key, amount, details.
-async fn brains_of(conn: &mut PgConnection, user_id: i64) -> Vec<(String, i32, Value)> {
+async fn brains_of(conn: &mut PgConnection, user_id: i64) -> Vec<(String, i64, Value)> {
     sqlx::query_as(
         "SELECT cle::text, montant, details::jsonb FROM site.cerveaux_mouvements
           WHERE user_id = $1 ORDER BY cle",
