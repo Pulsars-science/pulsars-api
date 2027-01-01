@@ -43,7 +43,7 @@ pub async fn show(State(state): State<AppState>, member: Member) -> Result<Respo
     let mut conn = state.db.acquire().await?;
     let (days, position) = login_calendar::state(&mut conn, member.id(), Utc::now()).await?;
     let balance = members::brains(&state.db, member.id()).await?;
-    Ok(ok(Calendar::new(None, days, position, i64::from(balance))))
+    Ok(ok(Calendar::new(None, days, position, balance)))
 }
 
 /// `POST /v1/me/login-calendar/claims`: takes today's day. `earned` is 0

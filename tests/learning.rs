@@ -25,7 +25,7 @@ async fn complete(env: &Env, token: &str, lesson: i64, completed: bool) -> (Stat
         .await
 }
 
-async fn brains(env: &Env, user_id: i64) -> Vec<(String, i32)> {
+async fn brains(env: &Env, user_id: i64) -> Vec<(String, i64)> {
     sqlx::query_as(
         "SELECT cle::text, montant FROM site.cerveaux_mouvements WHERE user_id = $1 ORDER BY id",
     )

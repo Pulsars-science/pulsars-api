@@ -252,8 +252,8 @@ pub async fn show(
     let reader_id = reader.as_ref().map(|m| m.id());
     let own = reader_id == Some(profile.id);
 
-    let brains = (profile.brains_public || own).then(|| Brains {
-        balance: i64::from(profile.brains),
+    let brains = (profile.brains_public || own).then_some(Brains {
+        balance: profile.brains,
         private: !profile.brains_public,
     });
     let (friendship, follow) = match reader_id {

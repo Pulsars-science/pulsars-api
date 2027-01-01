@@ -31,9 +31,10 @@ use crate::state::AppState;
 /// The ledger's reason for every casino movement.
 const REASON: &str = "casino";
 
-/// The largest total stake of one request, so that any winning (36 times a
-/// roulette stake at most) fits in a ledger amount.
-pub const MAX_STAKE: i64 = 50_000_000;
+/// The largest total stake of one request, a thousand billion: no game
+/// limit, only so that no winning (36 times a roulette stake at most) leaves
+/// what JavaScript counts exactly (2^53).
+pub const MAX_STAKE: i64 = 1_000_000_000_000;
 
 /// The account behind the token; a guest may not play.
 fn player(claims: &auth::token::Claims, path: &str) -> Result<i64, ApiError> {
@@ -73,9 +74,7 @@ async fn movement(
     key: &str,
     details: serde_json::Value,
 ) -> Result<(), ApiError> {
-    let amount = i32::try_from(amount)
-        .map_err(|_| ApiError::Internal(format!("casino amount out of range: {amount}")))?;
-    brains::credit(conn, user_id, amount, REASON, key, details, Utc::now()).await?;
+    brains::record(conn, user_id, amount, REASON, key, details, Utc::now()).await?;
     Ok(())
 }
 
@@ -314,7 +313,7 @@ pub async fn roulette_table(
             let _ = tokio::time::timeout(LONG_POLL, rx.wait_for(|v| *v > since)).await;
         }
     }
-    let balance = i64::from(members::brains(&state.db, user_id).await?);
+    let balance = members::brains(&state.db, user_id).await?;
     let mut st = TAPIS.state.lock().await;
     st.present(user_id, Instant::now());
     Ok(ok(roulette_table_view(&st, user_id, balance)))
@@ -353,7 +352,7 @@ pub async fn roulette_table_bets(
         return Err(field("bets", "too_large", "The total stake is too large."));
     }
     at_the_table(&state, &claims, user_id).await?;
-    let balance = i64::from(members::brains(&state.db, user_id).await?);
+    let balance = members::brains(&state.db, user_id).await?;
     if staked > balance {
         return Err(insufficient(balance, staked));
     }
@@ -425,7 +424,7 @@ pub async fn blackjack_lobby(
             })
             .collect(),
         seat,
-        balance: i64::from(members::brains(&state.db, user_id).await?),
+        balance: members::brains(&state.db, user_id).await?,
     }))
 }
 
@@ -677,7 +676,7 @@ pub async fn blackjack_view(
             let _ = tokio::time::timeout(LONG_POLL, rx.wait_for(|v| *v > since)).await;
         }
     }
-    let balance = i64::from(members::brains(&state.db, user_id).await?);
+    let balance = members::brains(&state.db, user_id).await?;
     let mut st = ctl.state.lock().await;
     if st.closed || present(&mut st, user_id).is_none() {
         return Err(no_table(path));
@@ -717,15 +716,13 @@ pub async fn blackjack_bet(
             &format!("The minimum bet at this table is {}.", level.min_bet),
         ));
     }
-    if level.max_bet.is_some_and(|max| body.bet > max) || body.bet > MAX_STAKE / 2 {
+    if level.max_bet.is_some_and(|max| body.bet > max) || body.bet > MAX_STAKE {
         return Err(field(
             "bet",
             "above_maximum",
             "This bet is over the table's maximum.",
         ));
     }
-    let bet = i32::try_from(body.bet)
-        .map_err(|_| field("bet", "above_maximum", "This bet is too large."))?;
 
     let row = Uuid::now_v7();
     let mut tx = state.db.begin().await?;
@@ -742,7 +739,7 @@ pub async fn blackjack_bet(
     .bind(row)
     .bind(user_id)
     .bind(level.slug)
-    .bind(bet)
+    .bind(body.bet)
     .execute(&mut *tx)
     .await?;
     movement(
@@ -836,7 +833,7 @@ pub async fn blackjack_action(
     }
     st.act(seat, body.action, Instant::now());
     st.changed(&ctl.version);
-    let balance = i64::from(members::brains(&state.db, user_id).await?);
+    let balance = members::brains(&state.db, user_id).await?;
     Ok(ok(table_view(&st, user_id, balance)))
 }
 

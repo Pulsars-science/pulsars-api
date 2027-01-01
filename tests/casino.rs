@@ -39,7 +39,7 @@ async fn bet(env: &Env, token: &str, body: Value) -> (StatusCode, Value) {
         .await
 }
 
-async fn casino_movements(env: &Env, user_id: i64) -> Vec<(String, i32)> {
+async fn casino_movements(env: &Env, user_id: i64) -> Vec<(String, i64)> {
     sqlx::query_as(
         "SELECT cle::text, montant FROM site.cerveaux_mouvements
           WHERE user_id = $1 AND raison = 'casino' ORDER BY id",

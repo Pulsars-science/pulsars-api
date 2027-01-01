@@ -24,7 +24,7 @@ languages section (`POST /v1/languages/me/lessons`), an admin's grant
 |---|---|---|
 | `id` | bigint PK | |
 | `user_id` | FK `users.id`, cascade on delete | |
-| `montant` | int | positive = earned, negative = spent (casino stakes, gifts, later the shop) |
+| `montant` | bigint | positive = earned, negative = spent (casino stakes, gifts, later the shop) |
 | `raison` | string(32) | `lecon`, `partie`, `victoire`, `saison`, `casino`, `langue`, `ajustement`, `connexion`, `don`, later `achat` |
 | `cle` | string(120) | idempotency key, **unique per user** `(user_id, cle)` |
 | `details` | json nullable | e.g. `{"lesson_id": 42}`, `{"match_id": "…"}`, `{"season": "2026-10", "subject": "maths", "rank": 3}`, `{"language": "zh", "level": "hsk-1"}`, `{"by": 7}`, `{"day": 3}`, `{"to": 9, "pseudo": "ada"}` |
@@ -125,7 +125,7 @@ The view `site.member_brains` (`migrations/`):
 CREATE VIEW site.member_brains AS
 SELECT u.id AS user_id,
        coalesce((SELECT sum(m.montant) FROM site.cerveaux_mouvements m
-                  WHERE m.user_id = u.id), 0)::int AS balance,
+                  WHERE m.user_id = u.id), 0)::bigint AS balance,
        u.cerveaux_publics AS public
 FROM site.users u;
 ```
